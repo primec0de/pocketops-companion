@@ -1,0 +1,73 @@
+# PocketOps companion
+
+A small [MCP](https://modelcontextprotocol.io) server that lets an AI agent such as
+[Hermes](https://github.com/NousResearch/hermes-agent) run **passive** Wi-Fi and Bluetooth
+scans through a LilyGO T-Dongle-C5 running Biscuit firmware, and see what changed since
+earlier scans.
+
+```
+Hermes ──MCP──► server.py ──Bluetooth──► C5 (Biscuit)
+```
+
+| Tool | Does |
+| --- | --- |
+| `scan_wifi` | Access points on 2.4 / 5 GHz, plus new ones, security changes and alerts |
+| `scan_bluetooth` | Nearby devices, plus names not seen before |
+| `c5_status` | Is the C5 powered and in range? |
+
+## Install (Raspberry Pi OS 64-bit, Python 3.11+)
+
+The C5 only needs USB power; data travels over Bluetooth. Close the Biscuit phone app,
+because only one device can connect at a time.
+
+```bash
+git clone https://github.com/primec0de/pocketops-companion.git ~/pocketops-companion
+cd ~/pocketops-companion
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Add this to `~/.hermes/config.yaml`, under the existing `mcp_servers:` if there is one.
+Use full paths, and your own C5's address and network names:
+
+```yaml
+mcp_servers:
+  pocketops:
+    command: "/home/YOU/pocketops-companion/.venv/bin/python"
+    args: ["/home/YOU/pocketops-companion/server.py"]
+    env:
+      BISCUIT_ADDRESS: "AA:BB:CC:DD:EE:FF"
+      WATCH_SSIDS: "My Network,My Network-5G"
+```
+
+Then run `hermes mcp test pocketops` and start a new session.
+
+| Setting | Meaning |
+| --- | --- |
+| `BISCUIT_ADDRESS` | Required. The C5's Bluetooth address; no other device is contacted |
+| `WATCH_SSIDS` | Your own networks, comma-separated. Changes to these raise `alerts` |
+| `COMPANION_STATE` | History folder. Default `~/.local/state/pocketops-companion` |
+
+Find the address with `bluetoothctl --timeout 12 scan le`.
+
+## Good to know
+
+- The first scan only sets the baseline. Weak networks drift in and out, so expect some
+  "new" ones for the first few days. `alerts` is the part to act on.
+- Delete `history.json` in the history folder to start over.
+- History includes neighbours' network names. Keep it private.
+
+## Safety
+
+- Only two fixed scan commands (plus clock sync and stop) can be sent. Biscuit also has
+  transmit and attack commands; there is deliberately no way to pass command text through.
+- Network and device names are written by strangers and could try to instruct the agent.
+  They are cleaned, shortened and labelled untrusted, which reduces that risk but cannot
+  remove it. Don't give the same agent unattended shell access or control of PocketOps'
+  keyboard.
+
+## Tests
+
+```bash
+.venv/bin/pip install pytest && .venv/bin/python -m pytest tests
+```
