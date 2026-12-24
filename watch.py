@@ -29,6 +29,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+NAME = "Sentinel"  # the C5 firmware; shown as the title of every alert
 DOWN_AFTER_RUNS = 3  # say the C5 is down after this many failed runs in a row
 GIVE_UP_SECONDS = 86400  # stop retrying an alert nobody could be told about
 
@@ -148,7 +149,7 @@ def send_alerts(store, state):
     for alert_id, alert in alerts:
         if alert_id <= state.data["sent_id"]:
             continue
-        if notify("PocketOps alert", f"{alert['time']} {alert['text']}"):
+        if notify(f"{NAME} alert", f"{alert['time']} {alert['text']}"):
             sent += 1
         elif time.time() - alert["last_seen"] < GIVE_UP_SECONDS:
             break  # nobody could be told; try again next run, in order
@@ -162,10 +163,10 @@ def health(state, errors, total):
         state.data["failed_runs"] += 1
         if state.data["failed_runs"] >= DOWN_AFTER_RUNS and not state.data["down_sent"]:
             reason = next(iter(errors.values()))
-            if notify("PocketOps: C5 not answering", f"{DOWN_AFTER_RUNS} background scans in a row failed: {reason}"):
+            if notify(f"{NAME}: C5 not answering", f"{DOWN_AFTER_RUNS} background scans in a row failed: {reason}"):
                 state.data["down_sent"] = True
     else:
-        if state.data["down_sent"] and notify("PocketOps: C5 back", "Background scans work again."):
+        if state.data["down_sent"] and notify(f"{NAME}: C5 back", "Background scans work again."):
             state.data["down_sent"] = False
         if not state.data["down_sent"]:
             state.data["failed_runs"] = 0

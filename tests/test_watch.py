@@ -50,7 +50,7 @@ def test_first_run_then_alert_once(setup, monkeypatch):
     run()
     assert "scan_zigbee" not in [r["cmd"] for r in fake.requests], "zigbee runs hourly"
     (text,) = sent
-    assert text.startswith("PocketOps alert\n") and "new access point using a watched name" in text
+    assert text.startswith("Sentinel alert\n") and "new access point using a watched name" in text
     assert "de:ad:be:ef:00:01" in text
     assert [a["text"] for a in shown(fake)][-1].startswith("Home[m?")
 
@@ -82,14 +82,14 @@ def test_c5_down_and_back(setup, monkeypatch):
     for _ in range(watch.DOWN_AFTER_RUNS + 2):
         run()
     (down,) = sent
-    assert down.startswith("PocketOps: C5 not answering") and "not on USB" in down
+    assert down.startswith("Sentinel: C5 not answering") and "not on USB" in down
     status = json.loads((tmp / "out" / "status.json").read_text())
     assert not status["ok"] and status["c5_down"] and "scan_wifi" in status["errors"]
 
     monkeypatch.setattr(server, "C5", sentinel.Sentinel(fake.port))
     run()
     run()
-    assert sent[1:] == ["PocketOps: C5 back\nBackground scans work again."]
+    assert sent[1:] == ["Sentinel: C5 back\nBackground scans work again."]
 
 
 def test_listen_only_option(setup, monkeypatch):
@@ -123,8 +123,8 @@ def test_alert_command_gets_text_as_one_argument(monkeypatch, tmp_path):
     script = tmp_path / "cmd.py"
     script.write_text(f"import json, sys; json.dump(sys.argv[1:], open({str(out)!r}, \"w\"))")
     monkeypatch.setenv("ALERT_COMMAND", f"python3 {script}")
-    assert watch.run_command("PocketOps alert", "$(reboot); `x` && rm -rf ~")
-    assert json.loads(out.read_text()) == ["PocketOps alert", "$(reboot); `x` && rm -rf ~"]
+    assert watch.run_command("Sentinel alert", "$(reboot); `x` && rm -rf ~")
+    assert json.loads(out.read_text()) == ["Sentinel alert", "$(reboot); `x` && rm -rf ~"]
 
 
 def test_telegram_is_plain_text(monkeypatch, tmp_path):
