@@ -19,7 +19,9 @@ from biscuit import Biscuit
 from mcp.server.mcpserver.exceptions import ToolError
 
 AP = "08:33:ed:86:62:28"
-STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000}
+SCREEN = ["show_summary", "show_alert", "clear_alerts"]
+STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000,
+          "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN]}
 RESULTS = {
     "scan_wifi": ("ap", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "", "channel": 149, "rssi": -70, "auth": "OPEN"},
@@ -41,11 +43,12 @@ RESULTS = {
 
 
 class FakeC5:
-    def __init__(self, dropped=0, ignore=0):
+    def __init__(self, dropped=0, ignore=0, screen=True):
         self.host, self.device = os.openpty()
         tty.setraw(self.device)
         self.port = os.ttyname(self.device)
         self.requests, self.dropped, self.ignore = [], dropped, ignore
+        self.screen, self.shown = screen, []
         threading.Thread(target=self.run, daemon=True).start()
 
     def send(self, msg):
@@ -54,14 +57,16 @@ class FakeC5:
     def run(self):
         for line in os.fdopen(os.dup(self.host), "rb", buffering=0):
             req = json.loads(line)
-            self.requests.append(req)
+            if req["cmd"] not in SCREEN and req["cmd"] != "status":
+                self.requests.append(req)  # scans only, so tests can read the last one
             if self.ignore:  # still starting up
                 self.ignore -= 1
                 os.write(self.host, b"ESP-ROM:esp32c5\r\n{broken\n")
                 continue
             head = {"v": 1, "id": req["id"]}
             if req["cmd"] == "status":
-                self.send({**head, "ok": True, "type": "status", "data": STATUS})
+                caps = STATUS["caps"] if self.screen else STATUS["caps"][:5]
+                self.send({**head, "ok": True, "type": "status", "data": {**STATUS, "caps": caps}})
             elif req["cmd"] in RESULTS:
                 kind, items = RESULTS[req["cmd"]]
                 self.send({"v": 1, "id": 99999, "type": kind, "data": {"stale": True}})
@@ -69,6 +74,9 @@ class FakeC5:
                     self.send({**head, "type": kind, "data": item})
                 self.send({**head, "ok": True, "type": "done",
                            "data": {"count": len(items), "dropped": self.dropped}})
+            elif req["cmd"] in SCREEN and self.screen:
+                self.shown.append(req)
+                self.send({**head, "ok": True, "type": "shown", "data": {}})
             else:
                 self.send({**head, "ok": False, "err": "unknown_cmd"})
 
@@ -232,3 +240,65 @@ def test_biscuit_needs_an_address(use, monkeypatch):
     use()
     monkeypatch.setattr(server, "C5", Biscuit(""))
     assert "BISCUIT_ADDRESS" in call(server.c5_status)["detail"]
+
+
+def shown(fake, cmd):
+    return [{k: v for k, v in r.items() if k not in ("v", "id", "cmd")} for r in fake.shown if r["cmd"] == cmd]
+
+
+def test_screen(use, monkeypatch):
+    fake = use()
+    wifi = call(server.scan_wifi, 5)
+    assert wifi["screen"] == "updated"
+    (summary,) = shown(fake, "show_summary")
+    assert summary["wifi"] == 2 and len(summary["time"]) == 5 and not shown(fake, "show_alert")
+
+    call(server.scan_bluetooth)
+    now = history.time.time()
+    monkeypatch.setattr(history.time, "time", lambda: now + 3700)
+    found = call(server.scan_bluetooth)
+    assert found["screen"] == "updated"
+    summary = shown(fake, "show_summary")[-1]
+    assert summary["wifi"] == 2 and summary["ble"] == 2
+    (alert,) = shown(fake, "show_alert")
+    assert alert["alert_id"] == 1 and alert["text"] == "AirTag nearby 61 min, -70 dBm"
+
+    fake.shown.clear()
+    call(server.scan_zigbee)
+    assert shown(fake, "show_summary")[-1]["zigbee"] == 1
+    assert [a["alert_id"] for a in shown(fake, "show_alert")] == [1], "recent alerts are resent"
+
+
+def test_screen_new_wifi_device(use, monkeypatch):
+    fake = use()
+    call(server.scan_wifi, 5)
+    call(server.scan_stations)
+    kind, before = RESULTS["scan_stations"]
+    monkeypatch.setitem(RESULTS, "scan_stations", (kind, before + [
+        {"bssid": AP, "client": "aa:00:00:00:00:02", "channel": 1, "rssi": -40, "frames": 1}]))
+    found = call(server.scan_stations)
+    assert found["screen"] == "updated"
+    (alert,) = shown(fake, "show_alert")
+    assert alert["text"] == "New device on Home[m?: aa:00:00:00:00:02"
+    assert shown(fake, "show_summary")[-1]["clients"] == 3
+
+
+def test_screen_text():
+    assert server.screen_text("Caf\u00e9\x1b[31m") == "Caf??[31m"
+    long = server.screen_text("x" * 200)
+    assert len(long) == server.SCREEN_TEXT_MAX and long.endswith("...")
+
+
+def test_screen_is_optional(use, monkeypatch):
+    use(screen=False)
+    assert call(server.scan_wifi, 5)["screen"] == "no screen"
+
+    async def broken(*args):
+        raise sentinel.SentinelError("unplugged")
+    monkeypatch.setattr(server.C5, "show", broken)
+    found = call(server.scan_wifi, 5)
+    assert found["total"] == 2 and found["screen"] == "not updated: unplugged"
+
+
+def test_biscuit_has_no_screen():
+    assert asyncio.run(Biscuit("aa:bb:cc:dd:ee:ff").show({}, [])) is False

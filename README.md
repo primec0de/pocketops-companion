@@ -17,6 +17,7 @@ Hermes ──MCP──► server.py ──USB────────► C5 (Sen
 | `scan_bluetooth` | Nearby devices, names not seen before, and item trackers such as AirTags that stay nearby |
 | `scan_stations` | Client devices seen talking to known access points, grouped by network, plus devices new to your own networks (run `scan_wifi` first) |
 | `analyze_channels` | Packets per second and strongest source on each channel in a fixed list, to help pick a router channel |
+| (screen) | With Sentinel 0.5+, each scan also updates the C5's screen: counts and the 8 newest alerts from the last 24 hours. Results say `screen: updated`, `no screen` or why not |
 | `scan_zigbee` | Zigbee and Thread networks, plus new ones (Sentinel firmware only) |
 | `c5_status` | Is the C5 connected and answering? |
 

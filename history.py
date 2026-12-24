@@ -12,7 +12,8 @@ MAX_ENTRIES = 5000  # someone nearby could broadcast endless fake networks
 class History:
     def __init__(self, path: Path):
         self.path = path
-        self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "trackers": {}, "zigbee": {}}
+        self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "trackers": {}, "zigbee": {},
+                     "alerts": {}, "counts": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text()))
 
@@ -110,3 +111,28 @@ class History:
         new = [n for n in networks if not self._touch("zigbee", f"{n['pan']}/{n['channel']}", kind=n["kind"])]
         self._save()
         return {"first_scan": first, "new": [] if first else new}
+
+    def add_alerts(self, texts):
+        """Number new alerts for the C5's screen. Ids keep increasing."""
+        now, alerts = int(time.time()), self.data["alerts"]
+        next_id = max(map(int, alerts), default=0) + 1
+        for text in texts:
+            alerts[str(next_id)] = {"text": text, "time": time.strftime("%H:%M", time.localtime(now)),
+                                    "last_seen": now}
+            next_id += 1
+        self._save()
+
+    def recent_alerts(self, hours=24, limit=8):
+        since = time.time() - hours * 3600
+        recent = [{"id": int(k), **a} for k, a in self.data["alerts"].items() if a["last_seen"] >= since]
+        return sorted(recent, key=lambda a: a["id"])[-limit:]
+
+    def set_count(self, kind, count):
+        self.data["counts"][kind] = {"count": count, "last_seen": int(time.time())}
+        self._save()
+
+    def summary(self):
+        counts = self.data["counts"]
+        newest = max((c["last_seen"] for c in counts.values()), default=0)
+        return {**{k: c["count"] for k, c in counts.items()},
+                "time": time.strftime("%H:%M", time.localtime(newest)) if newest else ""}

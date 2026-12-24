@@ -117,6 +117,28 @@ def talk(path, cmd=None, timeout=0, **fields):
         raise SentinelError(f"The USB connection to the C5 failed: {err.strerror}.") from err
 
 
+def show(path, summary, alerts):
+    """Put counts and alerts on the screen. Returns False if the firmware has no screen."""
+    try:
+        with open_port(path) as fd:
+            buffer = bytearray()
+            for attempt in range(6):
+                try:
+                    _, status = ask(fd, buffer, "status", 1)
+                    break
+                except SentinelError:
+                    if attempt == 5:
+                        raise
+            if "show_summary" not in status.get("caps", []):
+                return False
+            ask(fd, buffer, "show_summary", 2, **summary)
+            for alert in alerts:
+                ask(fd, buffer, "show_alert", 2, **alert)
+            return True
+    except OSError as err:
+        raise SentinelError(f"The USB connection to the C5 failed: {err.strerror}.") from err
+
+
 def name_of(text):
     return clean(bytes.fromhex(text).decode("utf-8", "replace"))
 
@@ -134,6 +156,9 @@ class Sentinel:
     async def _run(self, cmd, timeout, **fields):
         results, end = await asyncio.to_thread(talk, self.port, cmd, timeout, **fields)
         return results, end["dropped"]
+
+    async def show(self, summary, alerts):
+        return await asyncio.to_thread(show, self.port, summary, alerts)
 
     async def status(self):
         _, data = await asyncio.to_thread(talk, self.port)

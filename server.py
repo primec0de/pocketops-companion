@@ -64,6 +64,29 @@ def incomplete(dropped):
     return {"incomplete": f"At least {dropped} more were heard but not listed."} if dropped else {}
 
 
+SCREEN_TEXT_MAX = 80  # the C5 takes 96 bytes; leave room for JSON escapes
+
+
+def screen_text(text):
+    # Names in it were cleaned when scanned; the C5 draws printable ASCII only.
+    text = "".join(c if " " <= c <= "~" else "?" for c in text)
+    return text if len(text) <= SCREEN_TEXT_MAX else text[:SCREEN_TEXT_MAX - 3] + "..."
+
+
+async def to_screen(c5, kind, count, alerts=()):
+    """Record the scan's count and alerts, then update the C5's screen. Never fails the scan."""
+    store = history()
+    store.set_count(kind, count)
+    if alerts:
+        store.add_alerts([screen_text(a) for a in alerts])
+    summary = {k: v for k, v in store.summary().items() if v != ""}
+    shown = [{"alert_id": a["id"], "time": a["time"], "text": a["text"]} for a in store.recent_alerts()]
+    try:
+        return "updated" if await c5.show(summary, shown) else "no screen"
+    except Exception as err:  # the scan itself succeeded
+        return f"not updated: {err}"
+
+
 def need(found):
     if not found:
         raise biscuit.BiscuitError("The scan returned nothing, so history was not updated.")
@@ -80,6 +103,8 @@ async def scan_wifi(seconds: Seconds = 12, limit: Limit = 25) -> dict:
         found, dropped = await c5.wifi(seconds)
         need(found)
         changes = history().update_wifi(found, WATCHED)
+        screen = await to_screen(c5, "wifi", len(found), [
+            f"{a['ssid']} ({a['bssid']}, ch {a['channel']}): {a['reason']}" for a in changes["alerts"]])
     changes["new_total"] = len(changes["new"])
     changes["new"] = changes["new"][:limit]
     return {
@@ -87,6 +112,7 @@ async def scan_wifi(seconds: Seconds = 12, limit: Limit = 25) -> dict:
         "total": len(found),
         "changes": changes,
         "strongest": found[:limit],
+        "screen": screen,
         **incomplete(dropped),
     }
 
@@ -111,6 +137,8 @@ async def scan_bluetooth(
         changes = history().update_bluetooth(found)
         tags = [d for d in found if d.get("tracker")]
         lingering = history().update_trackers(tags)
+        screen = await to_screen(c5, "ble", len(found), [
+            f"{t['tracker']['kind']} nearby {t['minutes_nearby']} min, {t['rssi']} dBm" for t in lingering])
     changes["new_named"] = changes["new_named"][:limit]
     return {
         "warning": UNTRUSTED,
@@ -119,6 +147,7 @@ async def scan_bluetooth(
         "trackers": tags[:limit],
         "changes": changes,
         "strongest": found[:limit],
+        "screen": screen,
         **incomplete(dropped),
     }
 
@@ -150,12 +179,17 @@ async def scan_stations(
                                       in_router_list=client["mac"] in router)
                     mine.append({**client, "ssid": net["ssid"]})
         changes = history().update_clients(mine, router) if mine else {"new_clients": []}
+        screen = await to_screen(c5, "clients", sum(n["client_count"] for n in networks), [
+            f"New device on {c['ssid']}: {c.get('name') or c['mac']}"
+            + ("" if c.get("in_router_list", True) else ", not in router list")
+            for c in changes["new_clients"]])
     for net in networks:
         net["clients"] = net["clients"][:limit]
     return {
         "warning": UNTRUSTED,
         **changes,
         "known_access_points": len(known),
+        "screen": screen,
         "total_clients": sum(n["client_count"] for n in networks),
         "your_networks": [n for n in networks if n["ssid"] in WATCHED],
         "networks": networks[:limit],
@@ -176,7 +210,9 @@ async def scan_zigbee(
     async with radio() as c5:
         found, dropped = await c5.zigbee(seconds)
         changes = history().update_zigbee(found) if found else {"new": []}
-    return {"total": len(found), "changes": changes, "networks": found[:limit], **incomplete(dropped)}
+        screen = await to_screen(c5, "zigbee", len(found))
+    return {"total": len(found), "changes": changes, "networks": found[:limit], "screen": screen,
+            **incomplete(dropped)}
 
 
 @mcp.tool()

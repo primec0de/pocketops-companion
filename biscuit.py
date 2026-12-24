@@ -312,6 +312,9 @@ class Biscuit:
         networks, _unmatched = parse_stations(await self._lines("stations", seconds), known)
         return networks, 0
 
+    async def show(self, summary, alerts):
+        return False  # Biscuit has no screen support
+
     async def zigbee(self, seconds):
         raise BiscuitError("Zigbee and Thread scans need Sentinel firmware on the C5.")
 
