@@ -11,8 +11,10 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import history
 import sentinel
 import server
+import trackers
 from biscuit import Biscuit
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -23,14 +25,18 @@ RESULTS = {
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "", "channel": 149, "rssi": -70, "auth": "OPEN"},
         {"bssid": AP, "ssid_hex": "486f6d650a1b5b6dff", "channel": 1, "rssi": -8, "auth": "WPA2_PSK"}]),
     "scan_ble": ("ble", [
-        {"addr": "01:02:03:04:05:06", "random": True, "name_hex": "", "rssi": -70, "company": 76},
-        {"addr": "01:02:03:04:05:07", "random": False, "name_hex": "546167", "rssi": -50, "company": None}]),
+        {"addr": "01:02:03:04:05:06", "random": True, "name_hex": "", "rssi": -70,
+         "maker_hex": "4c00121910", "service_hex": ""},
+        {"addr": "01:02:03:04:05:07", "random": False, "name_hex": "546167", "rssi": -50,
+         "maker_hex": "", "service_hex": "edfe"}]),
     "scan_stations": ("sta", [
         {"bssid": AP, "client": "5c:60:ba:8c:a0:30", "channel": 1, "rssi": None, "frames": 3},
         {"bssid": AP, "client": "4e:03:aa:25:5d:28", "channel": 1, "rssi": -60, "frames": 9}]),
     "analyze_channels": ("chan", [
         {"channel": 1, "ms": 2000, "frames": 300, "rssi": -8, "source": AP},
         {"channel": 48, "ms": 3000, "frames": 0, "rssi": None, "source": None}]),
+    "scan_zigbee": ("net", [
+        {"pan": "0x1a2b", "channel": 15, "rssi": -70, "frames": 12, "kind": "zigbee"}]),
 }
 
 
@@ -127,6 +133,82 @@ def test_bluetooth(use):
     assert fake.requests[-1]["names"] is True
     call(server.scan_bluetooth, names=False)
     assert fake.requests[-1]["names"] is False
+
+
+def test_trackers(use, monkeypatch):
+    use()
+    first = call(server.scan_bluetooth)
+    assert [(d["mac"], d["tracker"]) for d in first["trackers"]] == [
+        ("01:02:03:04:05:07", {"kind": "Tile", "away_from_owner": None}),
+        ("01:02:03:04:05:06", {"kind": "AirTag", "away_from_owner": True})]
+    assert first["lingering_trackers"] == []
+    now = history.time.time()
+    monkeypatch.setattr(history.time, "time", lambda: now + 3700)
+    (tag,) = call(server.scan_bluetooth)["lingering_trackers"]
+    assert tag["tracker"]["kind"] == "AirTag" and tag["minutes_nearby"] == 61
+
+
+@pytest.mark.parametrize("maker, service, want", [
+    ("4c00120210", "", ("AirTag", False)),
+    ("4c00121920", "", ("Find My tag (other brand)", True)),
+    ("4c00100510", "", None),        # an iPhone's ordinary message
+    ("4c0012", "", None),
+    ("7500", "5afd01", ("Samsung SmartTag", None)),
+    ("", "aafe41", ("Google Find Hub tag", True)),
+    ("", "aafe40", ("Google Find Hub tag", False)),
+    ("", "aafe10", None),            # Eddystone web beacon
+    ("", "b2fc0101", ("Tracker (shared standard)", False)),
+    ("", "b2fc0100", ("Tracker (shared standard)", True)),
+    ("", "b2fc", ("Tracker (shared standard)", None)),
+])
+def test_recognise(maker, service, want):
+    got = trackers.recognise(bytes.fromhex(maker), bytes.fromhex(service))
+    assert got == (want and {"kind": want[0], "away_from_owner": want[1]})
+
+
+def test_wifi_devices(use, monkeypatch, tmp_path):
+    use()
+    router, names = tmp_path / "router.json", tmp_path / "names.json"
+    quiet = {"mac": "AA:00:00:00:00:01", "ip": "10.0.0.9", "name": "quiet"}
+    router.write_text(json.dumps({
+        "dhcp_leases": [{"mac": "5C:60:BA:8C:A0:30", "ip": "192.168.0.216", "name": "HP8CA030"}, quiet],
+        "neighbors": [{"mac": "4e:03:aa:25:5d:28", "ip": "fe80::1"}, {"mac": "5c:60:ba:8c:a0:30", "ip": "192.168.0.216"}]}))
+    names.write_text(json.dumps({"192.168.0.216": "HP printer"}))
+    monkeypatch.setattr(server, "ROUTER_DEVICES", str(router))
+    monkeypatch.setattr(server, "DEVICE_NAMES", str(names))
+    call(server.scan_wifi, 5)
+
+    first = call(server.scan_stations)
+    assert first["first_scan"] and first["new_clients"] == []
+    assert [(c["name"], c["ip"], c["in_router_list"]) for c in first["your_networks"][0]["clients"]] == [
+        ("", "", False), ("HP printer", "192.168.0.216", True)]
+
+    kind, before = RESULTS["scan_stations"]
+    extra = [{"bssid": AP, "client": m, "channel": 1, "rssi": -40, "frames": 1}
+             for m in ("aa:00:00:00:00:01", "aa:00:00:00:00:02")]
+    monkeypatch.setitem(RESULTS, "scan_stations", (kind, before + extra))
+    again = call(server.scan_stations)
+    assert [(c["mac"], c["ssid"]) for c in again["new_clients"]] == [("aa:00:00:00:00:02", "Home[m\ufffd")]
+    assert call(server.scan_stations)["new_clients"] == []
+
+
+def test_wifi_devices_without_a_router_file(use):
+    use()
+    call(server.scan_wifi, 5)
+    found = call(server.scan_stations)
+    assert "in_router_list" not in found["your_networks"][0]["clients"][0]
+
+
+def test_zigbee(use, monkeypatch):
+    use()
+    first = call(server.scan_zigbee)
+    assert first["total"] == 1 and first["changes"] == {"first_scan": True, "new": []}
+    kind, nets = RESULTS["scan_zigbee"]
+    monkeypatch.setitem(RESULTS, "scan_zigbee", (kind, nets + [{**nets[0], "pan": "0x9999", "kind": None}]))
+    assert [n["pan"] for n in call(server.scan_zigbee)["changes"]["new"]] == ["0x9999"]
+    monkeypatch.setattr(server, "C5", Biscuit("aa:bb:cc:dd:ee:ff"))
+    with pytest.raises(ToolError, match="Sentinel"):
+        call(server.scan_zigbee)
 
 
 def test_incomplete_is_reported(use):

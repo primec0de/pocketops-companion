@@ -16,6 +16,7 @@ import time
 import tty
 
 from biscuit import CHANNELS, BiscuitError, clean
+from trackers import recognise
 
 # Bluetooth SIG company numbers worth naming when a device gives no name.
 COMPANIES = {6: "Microsoft", 76: "Apple", 117: "Samsung", 135: "Garmin", 224: "Google"}
@@ -147,8 +148,13 @@ class Sentinel:
 
     async def bluetooth(self, seconds, names):
         found, dropped = await self._run("scan_ble", seconds + 10, seconds=seconds, names=names)
-        devices = [{"name": name_of(d["name_hex"]), "mac": d["addr"], "rssi": d["rssi"], "type": "BLE",
-                    "maker": COMPANIES.get(d["company"], ""), "randomized": d["random"]} for d in found]
+        devices = []
+        for d in found:
+            maker, service = bytes.fromhex(d["maker_hex"]), bytes.fromhex(d["service_hex"])
+            devices.append({
+                "name": name_of(d["name_hex"]), "mac": d["addr"], "rssi": d["rssi"], "type": "BLE",
+                "maker": COMPANIES.get(int.from_bytes(maker[:2], "little"), "") if maker else "",
+                "randomized": d["random"], "tracker": recognise(maker, service)})
         return sorted(devices, key=lambda d: -d["rssi"]), dropped
 
     async def stations(self, seconds, known):
@@ -167,6 +173,10 @@ class Sentinel:
             net["clients"].sort(key=lambda c: -999 if c["rssi"] is None else c["rssi"], reverse=True)
             net["client_count"] = len(net["clients"])
         return sorted(nets.values(), key=lambda n: (-n["client_count"], n["bssid"])), dropped
+
+    async def zigbee(self, seconds):
+        found, dropped = await self._run("scan_zigbee", seconds + 10, seconds=seconds)
+        return sorted(found, key=lambda n: -n["rssi"]), dropped
 
     async def channels(self, band, seconds, known):
         only = {} if band == "both" else {"band": band}
