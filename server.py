@@ -19,6 +19,7 @@ from sentinel import Sentinel
 
 ROUTER_DEVICES = os.environ.get("ROUTER_DEVICES", "")
 DEVICE_NAMES = os.environ.get("DEVICE_NAMES", "")
+KNOWN_DEVICES = os.environ.get("KNOWN_DEVICES", "")
 TRACKER_MIN_RSSI = int(os.environ.get("TRACKER_MIN_RSSI", "-60"))
 PORT = os.environ.get("SENTINEL_PORT", "").strip()
 C5 = Sentinel(PORT) if PORT else biscuit.Biscuit(os.environ.get("BISCUIT_ADDRESS", "").strip())
@@ -166,11 +167,13 @@ async def scan_stations(
     user's own (watched) networks, where clients also get the name and ip the
     router has for them. `new_clients` are devices on those networks never seen
     before: often a phone that changed its random address, sometimes a stranger.
-    `in_router_list` false on one of them is unusual. Takes about seconds + 5."""
+    `in_router_list` false on one of them is unusual. `known` marks the user's own
+    devices listed by address; they are never new. Takes about seconds + 5."""
     known = known_ssids()
     async with radio() as c5:
         networks, dropped = await c5.stations(seconds, known)
         router = devices.router_devices(ROUTER_DEVICES, DEVICE_NAMES)
+        own = devices.known_devices(KNOWN_DEVICES)
         mine = []
         for net in networks:
             if net["ssid"] in WATCHED:
@@ -178,8 +181,12 @@ async def scan_stations(
                     if router:
                         client.update(router.get(client["mac"], {"ip": "", "name": ""}),
                                       in_router_list=client["mac"] in router)
+                    if client["mac"] in own:
+                        client.update(known=True, name=own[client["mac"]] or client.get("name", ""))
                     mine.append({**client, "ssid": net["ssid"]})
-        changes = history().update_clients(mine, router) if mine else {"new_clients": []}
+        learn = {**{mac: {} for mac in own}, **router}
+        changes = history().update_clients(mine, learn) if mine else {"new_clients": []}
+        changes["new_clients"] = [c for c in changes["new_clients"] if not c.get("known")]
         screen = await to_screen(c5, "clients", sum(n["client_count"] for n in networks), [
             f"New device on {c['ssid']}: {c.get('name') or c['mac']}"
             + ("" if c.get("in_router_list", True) else ", not in router list")
