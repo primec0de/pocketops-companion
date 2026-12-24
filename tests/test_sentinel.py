@@ -265,6 +265,38 @@ def test_known_device_seen_after_the_list_was_made(use, monkeypatch, tmp_path):
     assert call(server.scan_stations)["new_clients"] == []
 
 
+def test_neighbour_history(use, monkeypatch):
+    use()
+    call(server.scan_wifi, 5)
+    kind, before = RESULTS["scan_stations"]
+    other = "bb:00:00:00:00:01"
+    street = [{"bssid": other, "client": "cc:00:00:00:00:01", "channel": 6, "rssi": -80, "frames": 2},
+              {"bssid": other, "client": other, "channel": 6, "rssi": -70, "frames": 1}]  # AP to itself
+    monkeypatch.setitem(RESULTS, "scan_stations", (kind, before + street))
+    first = call(server.scan_stations)
+    assert first["new_neighbours"] == [] and first["neighbours"]["known"] == 1, "learning run"
+    assert first["neighbours"]["new"] == 0
+    assert other not in [c["mac"] for n in first["networks"] for c in n["clients"]], "AP's own frames dropped"
+
+    later = street + [{"bssid": other, "client": "cc:00:00:00:00:02", "channel": 6, "rssi": -60, "frames": 1},
+                      {"bssid": other, "client": "de:00:00:00:00:03", "channel": 6, "rssi": -90, "frames": 1}]
+    monkeypatch.setitem(RESULTS, "scan_stations", (kind, before + later))
+    again = call(server.scan_stations)
+    assert sorted(c["mac"] for c in again["new_neighbours"]) == ["cc:00:00:00:00:02", "de:00:00:00:00:03"]
+    assert again["new_neighbour_count"] == 2
+    assert again["neighbours"] == {**again["neighbours"], "known": 3, "new": 2, "new_fixed_address": 1}
+    entry = server.history().data["neighbours"]["cc:00:00:00:00:01"]
+    assert entry["sightings"] == 2 and entry["best_rssi"] == -80 and entry["learned"]
+    assert call(server.scan_stations)["new_neighbours"] == []
+
+
+def test_neighbours_kept_off_own_networks(use):
+    use()
+    call(server.scan_wifi, 5)
+    call(server.scan_stations)
+    assert server.history().data["neighbours"] == {}, "own clients are not neighbours"
+
+
 def test_wifi_devices_without_a_router_file(use):
     use()
     call(server.scan_wifi, 5)
