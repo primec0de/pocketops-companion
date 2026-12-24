@@ -150,10 +150,43 @@ def test_trackers(use, monkeypatch):
         ("01:02:03:04:05:07", {"kind": "Tile", "away_from_owner": None}),
         ("01:02:03:04:05:06", {"kind": "AirTag", "away_from_owner": True})]
     assert first["lingering_trackers"] == []
+    monkeypatch.setattr(server, "TRACKER_MIN_RSSI", -80)  # the simulated tags are at -70
     now = history.time.time()
     monkeypatch.setattr(history.time, "time", lambda: now + 3700)
+    assert call(server.scan_bluetooth)["lingering_trackers"] == [], "two scans are not enough"
+    monkeypatch.setattr(history.time, "time", lambda: now + 7400)
     (tag,) = call(server.scan_bluetooth)["lingering_trackers"]
-    assert tag["tracker"]["kind"] == "AirTag" and tag["minutes_nearby"] == 61
+    assert tag["tracker"]["kind"] == "AirTag" and tag["minutes_nearby"] == 123 and tag["scans"] == 3
+    monkeypatch.setattr(history.time, "time", lambda: now + 9000)
+    assert call(server.scan_bluetooth)["lingering_trackers"] == [], "reported once"
+
+
+def tag(mac, rssi, away=True):
+    return {"mac": mac, "rssi": rssi, "tracker": {"kind": "AirTag", "away_from_owner": away}}
+
+
+@pytest.mark.parametrize("rssi, away, scans, gap, want", [
+    (-50, True, 3, 1800, True),     # three scans, an hour apart overall
+    (-61, True, 3, 1800, False),    # next door
+    (-50, False, 3, 1800, False),   # its owner is near
+    (-50, True, 2, 3600, False),    # too few scans
+    (-50, True, 3, 1000, False),    # under an hour
+])
+def test_lingering_rules(tmp_path, monkeypatch, rssi, away, scans, gap, want):
+    store, now = history.History(tmp_path / "h.json"), 1_000_000
+    found = []
+    for i in range(scans):
+        monkeypatch.setattr(history.time, "time", lambda i=i: now + i * gap)
+        found = store.update_trackers([tag("aa:bb:cc:dd:ee:ff", rssi, away)])
+    assert bool(found) == want
+
+
+def test_lingering_threshold_can_be_changed(tmp_path, monkeypatch):
+    store = history.History(tmp_path / "h.json")
+    for i in range(3):
+        monkeypatch.setattr(history.time, "time", lambda i=i: 1_000_000 + i * 1800)
+        found = store.update_trackers([tag("aa:bb:cc:dd:ee:ff", -70)], min_rssi=-75)
+    assert len(found) == 1
 
 
 @pytest.mark.parametrize("maker, service, want", [
@@ -253,8 +286,11 @@ def test_screen(use, monkeypatch):
     (summary,) = shown(fake, "show_summary")
     assert summary["wifi"] == 2 and len(summary["time"]) == 5 and not shown(fake, "show_alert")
 
+    monkeypatch.setattr(server, "TRACKER_MIN_RSSI", -80)  # the simulated tags are at -70
     call(server.scan_bluetooth)
     now = history.time.time()
+    monkeypatch.setattr(history.time, "time", lambda: now + 1900)
+    call(server.scan_bluetooth)
     monkeypatch.setattr(history.time, "time", lambda: now + 3700)
     found = call(server.scan_bluetooth)
     assert found["screen"] == "updated"

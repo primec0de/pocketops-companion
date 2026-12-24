@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 
 LINGER_SECONDS = 3600  # a stray tag here this long is worth a look
+LINGER_SIGHTINGS = 3  # in this many scans
+TRACKER_MIN_RSSI = -60  # dBm; weaker tags are most likely next door
 MAX_ENTRIES = 5000  # someone nearby could broadcast endless fake networks
 
 
@@ -95,14 +97,20 @@ class History:
         self._save()
         return {"first_scan": first, "new_clients": [] if first else new}
 
-    def update_trackers(self, devices):
-        """Returns tags that are away from their owner and have stayed nearby."""
+    def update_trackers(self, devices, min_rssi=TRACKER_MIN_RSSI):
+        """Returns tags away from their owner that have stayed close: strong signal, seen
+        in several scans over an hour. Each address is reported once."""
         lingering = []
         for d in devices:
-            old = self._touch("trackers", d["mac"], kind=d["tracker"]["kind"])
-            here = self.data["trackers"][d["mac"]]["last_seen"] - old["first_seen"] if old else 0
-            if d["tracker"]["away_from_owner"] and here >= LINGER_SECONDS:
-                lingering.append({**d, "minutes_nearby": here // 60})
+            old = self.data["trackers"].get(d["mac"]) or {}
+            self._touch("trackers", d["mac"], kind=d["tracker"]["kind"],
+                        sightings=old.get("sightings", 0) + 1, alerted=old.get("alerted", False))
+            entry = self.data["trackers"][d["mac"]]
+            here = entry["last_seen"] - entry["first_seen"]
+            if (d["tracker"]["away_from_owner"] and not entry["alerted"] and d["rssi"] >= min_rssi
+                    and entry["sightings"] >= LINGER_SIGHTINGS and here >= LINGER_SECONDS):
+                entry["alerted"] = True
+                lingering.append({**d, "minutes_nearby": here // 60, "scans": entry["sightings"]})
         self._save()
         return lingering
 

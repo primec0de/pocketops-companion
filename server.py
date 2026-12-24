@@ -19,6 +19,7 @@ from sentinel import Sentinel
 
 ROUTER_DEVICES = os.environ.get("ROUTER_DEVICES", "")
 DEVICE_NAMES = os.environ.get("DEVICE_NAMES", "")
+TRACKER_MIN_RSSI = int(os.environ.get("TRACKER_MIN_RSSI", "-60"))
 PORT = os.environ.get("SENTINEL_PORT", "").strip()
 C5 = Sentinel(PORT) if PORT else biscuit.Biscuit(os.environ.get("BISCUIT_ADDRESS", "").strip())
 WATCHED = {s.strip() for s in os.environ.get("WATCH_SSIDS", "").split(",") if s.strip()}
@@ -129,14 +130,14 @@ async def scan_bluetooth(
     devices cannot be tracked between scans. `maker` comes from the device's own
     broadcast, when it is a known company. `trackers` lists item tags such as
     AirTags (Sentinel firmware only). `lingering_trackers` matters most: tags away
-    from their owner that have stayed nearby for an hour or more; a neighbour's or
-    visitor's lost tag looks the same. Takes about 20 seconds."""
+    from their owner with a strong signal, seen in 3+ scans over an hour or more;
+    each is reported once. A neighbour's or visitor's lost tag can look the same. Takes about 20 seconds."""
     async with radio() as c5:
         found, dropped = await c5.bluetooth(seconds, names)
         need(found)
         changes = history().update_bluetooth(found)
         tags = [d for d in found if d.get("tracker")]
-        lingering = history().update_trackers(tags)
+        lingering = history().update_trackers(tags, TRACKER_MIN_RSSI)
         screen = await to_screen(c5, "ble", len(found), [
             f"{t['tracker']['kind']} nearby {t['minutes_nearby']} min, {t['rssi']} dBm" for t in lingering])
     changes["new_named"] = changes["new_named"][:limit]
