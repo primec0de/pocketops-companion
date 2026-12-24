@@ -21,12 +21,40 @@ RSP_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26a9"
 
 # The only scan commands this program can send. The firmware also has transmit
 # and attack commands: do not add a way to pass command text through.
-SCANS = {"wifi": "CMD:scanap:", "bluetooth": "CMD:sniffbt:type=all"}
+SCANS = {
+    "wifi": "CMD:scanap:",
+    "bluetooth": "CMD:sniffbt:type=all",
+    "stations": "CMD:scansta:",  # hops channels, lists client<->AP frames
+}
+ANALYZE = "CMD:channelanalyze:"  # measures the channel the radio is on
 STOP = "CMD:stopscan:"
+
+# Channel changes only take a channel from this fixed set (radio tuning, no transmit).
+CHANNELS = {
+    "2.4GHz": (1, 6, 11),
+    "5GHz": (36, 40, 44, 48, 149, 153, 157, 161, 165),
+}
+ALL_CHANNELS = frozenset(c for band in CHANNELS.values() for c in band)
+
+
+def set_channel(channel: int) -> str:
+    if channel not in ALL_CHANNELS:
+        raise BiscuitError(f"Channel {channel} is not allowed.")
+    return f"CMD:channel:-s {channel}"
+
+
+def allowed(command: str) -> bool:
+    """Every command sent to the dongle must pass this check."""
+    if command in SCANS.values() or command in (ANALYZE, STOP):
+        return True
+    m = re.fullmatch(r"CMD:channel:-s (\d{1,3})", command)
+    return bool(m) and int(m.group(1)) in ALL_CHANNELS
 
 MAC = r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
 AP_LINE = re.compile(rf"DATA:AP:(.*),({MAC}),(\d+),(-?\d+),([^,]*)")
 BT_LINE = re.compile(rf"DATA:BT:(.*?),({MAC}),(-?\d+),([^,]*)(?:,.*)?")
+STA_LINE = re.compile(rf"DATA:STA:({MAC}),({MAC}),(\d+),(-?\d+)")
+CHAN_LINE = re.compile(r"DATA:CHANACT:(\d+),(\d+),(.*),(-?\d+)")
 
 
 class BiscuitError(Exception):
@@ -79,6 +107,81 @@ def parse_bluetooth(lines):
     return sorted(found.values(), key=lambda d: -d["rssi"])
 
 
+def is_group(mac: str) -> bool:
+    """Broadcast/multicast address (not a device)."""
+    return bool(int(mac[:2], 16) & 1)
+
+
+def parse_stations(lines, known_aps):
+    """Group client devices under the access point they talk to.
+
+    Biscuit reports each frame's two addresses in either order. An address that
+    is a known access point (from earlier scan_wifi runs) is the AP; the other is
+    the client. Frames to broadcast/multicast addresses carry no client.
+    Returns (networks, unmatched) where unmatched counts pairs with no known AP.
+    """
+    nets, unmatched = {}, set()
+    for line in lines:
+        m = STA_LINE.fullmatch(line)
+        if not m:
+            continue
+        a, b, channel, rssi = m.groups()
+        a, b, channel, rssi = a.lower(), b.lower(), int(channel), int(rssi)
+        if is_group(a) or is_group(b):
+            continue
+        if (a in known_aps) == (b in known_aps):  # neither, or AP-to-AP
+            if a not in known_aps:
+                unmatched.add(tuple(sorted((a, b))))
+            continue
+        bssid, client = (a, b) if a in known_aps else (b, a)
+        net = nets.setdefault(bssid, {
+            "ssid": clean(known_aps[bssid]),
+            "bssid": bssid,
+            "channel": channel,
+            "clients": {},
+        })
+        old = net["clients"].get(client)
+        net["clients"][client] = {
+            "mac": client,
+            "rssi": max(rssi, old["rssi"]) if old else rssi,
+            # Locally administered bit: phones use random per-network addresses.
+            "randomized": bool(int(client[:2], 16) & 2),
+        }
+    out = []
+    for net in nets.values():
+        clients = sorted(net["clients"].values(), key=lambda c: -c["rssi"])
+        out.append({**net, "clients": clients, "client_count": len(clients)})
+    out.sort(key=lambda n: (-n["client_count"], n["bssid"]))
+    return out, len(unmatched)
+
+
+def parse_channel(lines, channel, seconds):
+    """Summarise channelanalyze output for one channel.
+
+    Lines are `DATA:CHANACT:<channel>,<packet counter>,<loudest source>,<rssi>`;
+    -99 means nothing heard. The counter only rises, so use the change over the
+    listening window.
+    """
+    counts, loudest, best = [], "", -99
+    for line in lines:
+        m = CHAN_LINE.fullmatch(line)
+        if not m or int(m.group(1)) != channel:
+            continue
+        counts.append(int(m.group(2)))
+        rssi = int(m.group(4))
+        if rssi > best and rssi != -99:
+            best, loudest = rssi, clean(m.group(3))
+    packets = (max(counts) - min(counts)) if counts else 0
+    return {
+        "channel": channel,
+        "band": "5GHz" if channel >= 32 else "2.4GHz",
+        "packets_per_second": round(packets / seconds, 1) if counts else None,
+        "strongest_rssi": None if best == -99 else best,
+        "strongest_source": loudest,
+        "samples": len(counts),
+    }
+
+
 @contextlib.asynccontextmanager
 async def exclusive(path: Path, wait: float = 60):
     """One scan at a time, even across processes (chat session + cron job)."""
@@ -106,9 +209,15 @@ async def find(address: str, timeout: float = 10):
     return device
 
 
-async def scan(address: str, kind: str, seconds: int):
-    """Run one scan and return the raw response lines."""
-    command = SCANS[kind]
+async def session(address: str, steps):
+    """Connect once and run fixed (command, listen_seconds) steps.
+
+    Returns one list of response lines per step. Every command is checked with
+    allowed() first; anything else is refused before connecting.
+    """
+    for command, _ in steps:
+        if not allowed(command):
+            raise BiscuitError("Refused to send a command outside the allow-list.")
     device = await find(address)
     lines, pending = [], bytearray()
 
@@ -118,6 +227,7 @@ async def scan(address: str, kind: str, seconds: int):
             lines.append(pending[:end].decode("utf-8", "replace").strip("\r"))
             del pending[: end + 1]
 
+    results = []
     async with BleakClient(device, timeout=20) as client:
         if client.services.get_service(SERVICE) is None:
             raise BiscuitError(f"{address} is not running Biscuit firmware.")
@@ -130,11 +240,31 @@ async def scan(address: str, kind: str, seconds: int):
         now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
         await send(f"TIME:SYNC:{now}:")
         await asyncio.sleep(0.3)
-        lines.clear()
         try:
-            await send(command)
-            await asyncio.sleep(seconds)
+            for command, seconds in steps:
+                lines.clear()
+                await send(command)
+                await asyncio.sleep(seconds)
+                results.append(list(lines))
         finally:
             await send(STOP)
         await asyncio.sleep(1)  # let the last results arrive
+        if results:
+            results[-1].extend(lines[len(results[-1]):])
+    return results
+
+
+async def scan(address: str, kind: str, seconds: int):
+    """Run one scan and return the raw response lines."""
+    (lines,) = await session(address, [(SCANS[kind], seconds)])
     return lines
+
+
+async def analyze_channels(address: str, channels, seconds: float):
+    """Tune to each channel in turn and measure its traffic."""
+    steps = []
+    for ch in channels:
+        steps += [(set_channel(ch), 0.8), (ANALYZE, seconds), (STOP, 0.5)]
+    out = await session(address, steps)
+    return [parse_channel(out[i * 3 + 1] + out[i * 3 + 2], ch, seconds)
+            for i, ch in enumerate(channels)]

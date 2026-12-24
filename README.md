@@ -13,6 +13,8 @@ Hermes ──MCP──► server.py ──Bluetooth──► C5 (Biscuit)
 | --- | --- |
 | `scan_wifi` | Access points on 2.4 / 5 GHz, plus new ones, security changes and alerts |
 | `scan_bluetooth` | Nearby devices, plus names not seen before |
+| `scan_stations` | Client devices seen talking to known access points, grouped by network (run `scan_wifi` first) |
+| `analyze_channels` | Packets per second and strongest source on each channel in a fixed list, to help pick a router channel |
 | `c5_status` | Is the C5 powered and in range? |
 
 ## Install (Raspberry Pi OS 64-bit, Python 3.11+)
@@ -59,7 +61,9 @@ Find the address with `bluetoothctl --timeout 12 scan le`.
 
 ## Safety
 
-- Only two fixed scan commands (plus clock sync and stop) can be sent. Biscuit also has
+- Only fixed listen-only commands can be sent: `scanap`, `sniffbt`, `scansta`, `channelanalyze`,
+  `stopscan`, clock sync, and `channel -s N` with N from a fixed list. Every command passes an
+  allow-list check before it is sent. Biscuit also has
   transmit and attack commands; there is deliberately no way to pass command text through.
 - Network and device names are written by strangers and could try to instruct the agent.
   They are cleaned, shortened and labelled untrusted, which reduces that risk but cannot
