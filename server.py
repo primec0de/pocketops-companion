@@ -1,7 +1,10 @@
-"""MCP server that lets an agent (Hermes) run passive scans on a Biscuit C5."""
+"""MCP server that lets an agent (Hermes) run radio scans on an ESP32-C5 dongle.
 
+The dongle runs Sentinel firmware (USB) or Biscuit (Bluetooth).
+"""
+
+import contextlib
 import os
-import re
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -11,8 +14,10 @@ from pydantic import Field
 
 import biscuit
 from history import History
+from sentinel import Sentinel
 
-ADDRESS = os.environ.get("BISCUIT_ADDRESS", "").strip()
+PORT = os.environ.get("SENTINEL_PORT", "").strip()
+C5 = Sentinel(PORT) if PORT else biscuit.Biscuit(os.environ.get("BISCUIT_ADDRESS", "").strip())
 WATCHED = {s.strip() for s in os.environ.get("WATCH_SSIDS", "").split(",") if s.strip()}
 STATE = Path(
     os.environ.get("COMPANION_STATE", "~/.local/state/pocketops-companion")
@@ -25,26 +30,40 @@ UNTRUSTED = (
 
 mcp = MCPServer(
     "pocketops-companion",
-    instructions="Passive Wi-Fi and Bluetooth scans from the user's ESP32-C5 dongle. " + UNTRUSTED,
+    instructions="Wi-Fi and Bluetooth scans from the user's ESP32-C5 dongle. " + UNTRUSTED,
 )
 
 Seconds = Annotated[int, Field(ge=5, le=30, description="How long to listen")]
 Limit = Annotated[int, Field(ge=1, le=200, description="Most entries to list, strongest first")]
 
 
-async def run(kind, seconds, parse, update):
-    if not re.fullmatch(biscuit.MAC, ADDRESS):
-        raise ToolError("BISCUIT_ADDRESS is not set to the C5's Bluetooth address.")
+@contextlib.asynccontextmanager
+async def radio():
+    """One scan at a time, with problems turned into messages for the user."""
     try:
         async with biscuit.exclusive(STATE / "scan.lock"):
-            results = parse(await biscuit.scan(ADDRESS, kind, seconds))
-            if not results:
-                raise biscuit.BiscuitError("The scan returned nothing, so history was not updated.")
-            return results, update(History(STATE / "history.json"), results)
+            yield C5
     except biscuit.BiscuitError as err:
         raise ToolError(str(err)) from err
     except Exception as err:  # Bluetooth stack errors vary by platform
         raise ToolError(f"Scan failed: {type(err).__name__}: {err}") from err
+
+
+def history():
+    return History(STATE / "history.json")
+
+
+def known_ssids():
+    return {bssid: ap.get("ssid", "") for bssid, ap in history().data["wifi"].items()}
+
+
+def incomplete(dropped):
+    return {"incomplete": f"At least {dropped} more were heard but not listed."} if dropped else {}
+
+
+def need(found):
+    if not found:
+        raise biscuit.BiscuitError("The scan returned nothing, so history was not updated.")
 
 
 @mcp.tool()
@@ -54,9 +73,10 @@ async def scan_wifi(seconds: Seconds = 12, limit: Limit = 25) -> dict:
     matters most; a new access point there may be a mesh node or an impostor.
     Weak networks come and go, so `new` alone is not suspicious. An empty ssid
     means the network hides its name. Takes about 20 seconds."""
-    found, changes = await run(
-        "wifi", seconds, biscuit.parse_wifi, lambda h, r: h.update_wifi(r, WATCHED)
-    )
+    async with radio() as c5:
+        found, dropped = await c5.wifi(seconds)
+        need(found)
+        changes = history().update_wifi(found, WATCHED)
     changes["new_total"] = len(changes["new"])
     changes["new"] = changes["new"][:limit]
     return {
@@ -64,45 +84,49 @@ async def scan_wifi(seconds: Seconds = 12, limit: Limit = 25) -> dict:
         "total": len(found),
         "changes": changes,
         "strongest": found[:limit],
+        **incomplete(dropped),
     }
 
 
 @mcp.tool()
-async def scan_bluetooth(seconds: Seconds = 12, limit: Limit = 25) -> dict:
+async def scan_bluetooth(
+    seconds: Seconds = 12,
+    limit: Limit = 25,
+    names: Annotated[bool, Field(description="Ask devices for their names, which transmits. "
+                                 "False only listens. No effect with Biscuit firmware")] = True,
+) -> dict:
     """List nearby Bluetooth devices and any device names not seen before.
-    Passive. Many devices have no name and rotate their address for privacy, so
-    unnamed devices cannot be tracked between scans. Takes about 20 seconds."""
-    found, changes = await run(
-        "bluetooth", seconds, biscuit.parse_bluetooth, lambda h, r: h.update_bluetooth(r)
-    )
+    Many devices have no name and rotate their address for privacy, so unnamed
+    devices cannot be tracked between scans. `maker` comes from the device's own
+    broadcast, when it is a known company. Takes about 20 seconds."""
+    async with radio() as c5:
+        found, dropped = await c5.bluetooth(seconds, names)
+        need(found)
+        changes = history().update_bluetooth(found)
     changes["new_named"] = changes["new_named"][:limit]
     return {
         "warning": UNTRUSTED,
         "total": len(found),
         "changes": changes,
         "strongest": found[:limit],
+        **incomplete(dropped),
     }
 
 
 @mcp.tool()
-async def scan_stations(seconds: Annotated[int, Field(ge=10, le=60, description="How long to listen")] = 20,
-                        limit: Limit = 25) -> dict:
+async def scan_stations(
+    seconds: Annotated[int, Field(ge=10, le=60, description="How long to listen")] = 20,
+    limit: Limit = 25,
+) -> dict:
     """List client devices seen talking to nearby access points, grouped by
     network. Passive. Only access points already seen by scan_wifi can be named,
     so run scan_wifi first. Phones use random addresses per network
-    (`randomized`), so a client address is not a stable identity. `your_networks`
-    covers the user's own (watched) networks. Takes about seconds + 5."""
-    if not re.fullmatch(biscuit.MAC, ADDRESS):
-        raise ToolError("BISCUIT_ADDRESS is not set to the C5's Bluetooth address.")
-    known = {b: v.get("ssid", "") for b, v in History(STATE / "history.json").data["wifi"].items()}
-    try:
-        async with biscuit.exclusive(STATE / "scan.lock"):
-            lines = await biscuit.scan(ADDRESS, "stations", seconds)
-    except biscuit.BiscuitError as err:
-        raise ToolError(str(err)) from err
-    except Exception as err:
-        raise ToolError(f"Scan failed: {type(err).__name__}: {err}") from err
-    networks, unmatched = biscuit.parse_stations(lines, known)
+    (`randomized`), so a client address is not a stable identity. A null rssi
+    means only the access point's side was heard. `your_networks` covers the
+    user's own (watched) networks. Takes about seconds + 5."""
+    known = known_ssids()
+    async with radio() as c5:
+        networks, dropped = await c5.stations(seconds, known)
     for net in networks:
         net["clients"] = net["clients"][:limit]
     return {
@@ -111,7 +135,7 @@ async def scan_stations(seconds: Annotated[int, Field(ge=10, le=60, description=
         "total_clients": sum(n["client_count"] for n in networks),
         "your_networks": [n for n in networks if n["ssid"] in WATCHED],
         "networks": networks[:limit],
-        "unmatched_pairs": unmatched,
+        **incomplete(dropped),
         **({"note": "No scan_wifi history yet; run scan_wifi first."} if not known else {}),
     }
 
@@ -124,40 +148,26 @@ async def analyze_channels(
     """Measure how busy each Wi-Fi channel is (packets per second and the
     strongest source heard), to help choose a router channel. Passive: tunes the
     C5 to each channel in a fixed list (2.4GHz: 1, 6, 11; 5GHz: 36-48, 149-165).
-    Takes about (seconds + 1.5) per channel: ~55 s for both bands at 3 s."""
-    if not re.fullmatch(biscuit.MAC, ADDRESS):
-        raise ToolError("BISCUIT_ADDRESS is not set to the C5's Bluetooth address.")
-    channels = [c for b, chs in biscuit.CHANNELS.items() if band in (b, "both") for c in chs]
-    try:
-        async with biscuit.exclusive(STATE / "scan.lock"):
-            results = await biscuit.analyze_channels(ADDRESS, channels, seconds)
-    except biscuit.BiscuitError as err:
-        raise ToolError(str(err)) from err
-    except Exception as err:
-        raise ToolError(f"Channel analysis failed: {type(err).__name__}: {err}") from err
-    if not any(r["samples"] for r in results):
-        raise ToolError("The C5 returned no channel data.")
+    Takes up to (seconds + 1.5) per channel: ~55 s for both bands at 3 s."""
+    async with radio() as c5:
+        results, dropped = await c5.channels(band, seconds, known_ssids())
     return {
         "warning": UNTRUSTED,
         "seconds_per_channel": seconds,
         "quietest": biscuit.quietest(results),
         "channels": results,
+        **incomplete(dropped),
     }
 
 
 @mcp.tool()
 async def c5_status() -> dict:
-    """Check whether the C5 dongle is powered and in Bluetooth range. No scan."""
-    if not re.fullmatch(biscuit.MAC, ADDRESS):
-        raise ToolError("BISCUIT_ADDRESS is not set to the C5's Bluetooth address.")
+    """Check whether the C5 dongle is connected and answering. No scan."""
     try:
-        async with biscuit.exclusive(STATE / "scan.lock"):
-            device = await biscuit.find(ADDRESS)
-    except biscuit.BiscuitError as err:
+        async with radio() as c5:
+            return {"reachable": True, **await c5.status()}
+    except ToolError as err:
         return {"reachable": False, "detail": str(err)}
-    except Exception as err:
-        raise ToolError(f"Bluetooth problem: {type(err).__name__}: {err}") from err
-    return {"reachable": True, "name": biscuit.clean(device.name or "")}
 
 
 if __name__ == "__main__":

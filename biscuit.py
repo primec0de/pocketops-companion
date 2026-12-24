@@ -282,3 +282,40 @@ async def analyze_channels(address: str, channels, seconds: float):
     out = await session(address, steps)
     return [parse_channel(out[i * 3 + 1] + out[i * 3 + 2], ch, seconds)
             for i, ch in enumerate(channels)]
+
+
+class Biscuit:
+    """Same methods as sentinel.Sentinel. Each scan returns (results, how many were left out)."""
+
+    def __init__(self, address):
+        self.address = address
+
+    def _check(self):
+        if not re.fullmatch(MAC, self.address):
+            raise BiscuitError("BISCUIT_ADDRESS is not set to the C5's Bluetooth address.")
+
+    async def _lines(self, kind, seconds):
+        self._check()
+        return await scan(self.address, kind, seconds)
+
+    async def status(self):
+        self._check()
+        return {"name": clean((await find(self.address)).name or "")}
+
+    async def wifi(self, seconds):
+        return parse_wifi(await self._lines("wifi", seconds)), 0
+
+    async def bluetooth(self, seconds, names):
+        return parse_bluetooth(await self._lines("bluetooth", seconds)), 0  # names has no effect
+
+    async def stations(self, seconds, known):
+        networks, _unmatched = parse_stations(await self._lines("stations", seconds), known)
+        return networks, 0
+
+    async def channels(self, band, seconds, known):
+        self._check()
+        channels = [c for b, chs in CHANNELS.items() if band in (b, "both") for c in chs]
+        results = await analyze_channels(self.address, channels, seconds)
+        if not any(r["samples"] for r in results):
+            raise BiscuitError("The C5 returned no channel data.")
+        return results, 0
