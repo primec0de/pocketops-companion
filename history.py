@@ -14,8 +14,8 @@ MAX_ENTRIES = 5000  # someone nearby could broadcast endless fake networks
 class History:
     def __init__(self, path: Path):
         self.path = path
-        self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "trackers": {}, "zigbee": {},
-                     "alerts": {}, "counts": {}}
+        self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "neighbours": {}, "trackers": {},
+                     "zigbee": {}, "alerts": {}, "counts": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text()))
 
@@ -96,6 +96,41 @@ class History:
         new = [c for c in clients if not self._touch("clients", c["mac"], ssid=c["ssid"])]
         self._save()
         return {"first_scan": first, "new_clients": [] if first else new}
+
+    def update_neighbours(self, clients):
+        """Devices on other people's Wi-Fi. Returns those never seen before.
+
+        The first run only learns (entries marked `learned`), so a fresh history does
+        not report the whole street as new. Random addresses are kept but flagged:
+        a phone that rotates its address looks like a new device each time.
+        """
+        seen = self.data["neighbours"]
+        first = not seen
+        new = []
+        for c in clients:
+            old = seen.get(c["mac"]) or {}
+            rssi = c.get("rssi")
+            best = max((r for r in (old.get("best_rssi"), rssi) if r is not None), default=None)
+            if not self._touch("neighbours", c["mac"], ssid=c["ssid"] or old.get("ssid", ""), bssid=c["bssid"],
+                               randomized=bool(c.get("randomized")), best_rssi=best,
+                               sightings=old.get("sightings", 0) + 1, learned=old.get("learned", first)):
+                new.append(c)
+        self._save()
+        return {"first_scan": first, "new_neighbours": [] if first else new}
+
+    def neighbour_summary(self, hours=24):
+        """Counts for reports: how many neighbour devices are known, and how many first
+        turned up in the last `hours` (not counting the learning run)."""
+        seen = self.data["neighbours"]
+        since = time.time() - hours * 3600
+        fresh = [e for e in seen.values() if e["first_seen"] >= since and not e.get("learned")]
+        return {
+            "known": len(seen),
+            "new": len(fresh),
+            "new_fixed_address": sum(not e.get("randomized") for e in fresh),
+            "hours": hours,
+            "tracking_since": min((e["first_seen"] for e in seen.values()), default=None),
+        }
 
     def update_trackers(self, devices, min_rssi=TRACKER_MIN_RSSI):
         """Returns tags away from their owner that have stayed close: strong signal, seen
