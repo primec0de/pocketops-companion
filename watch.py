@@ -198,6 +198,7 @@ async def run():
                 "ok": not errors,
                 "errors": errors,
                 "counts": store.summary(),
+                "neighbours": store.neighbour_summary(),
                 "alerts": store.recent_alerts(),
                 "c5_down": state.data["down_sent"],
             })

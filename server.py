@@ -168,14 +168,21 @@ async def scan_stations(
     router has for them. `new_clients` are devices on those networks never seen
     before: often a phone that changed its random address, sometimes a stranger.
     `in_router_list` false on one of them is unusual. `known` marks the user's own
-    devices listed by address; they are never new. Takes about seconds + 5."""
+    devices listed by address; they are never new. `new_neighbours` are clients
+    of other people's networks never heard before (random addresses are flagged;
+    a rotating phone looks new each time), and `neighbours` counts the last 24 h. Takes about seconds + 5."""
     known = known_ssids()
     async with radio() as c5:
         networks, dropped = await c5.stations(seconds, known)
         router = devices.router_devices(ROUTER_DEVICES, DEVICE_NAMES)
         own = devices.known_devices(KNOWN_DEVICES)
-        mine = []
+        mine, theirs = [], []
         for net in networks:
+            # an access point is sometimes heard sending to itself; that is not a client
+            net["clients"] = [c for c in net["clients"] if c["mac"] != net["bssid"]]
+            net["client_count"] = len(net["clients"])
+            if net["ssid"] not in WATCHED:
+                theirs += [{**c, "ssid": net["ssid"], "bssid": net["bssid"]} for c in net["clients"]]
             if net["ssid"] in WATCHED:
                 for client in net["clients"]:
                     if router:
@@ -184,9 +191,11 @@ async def scan_stations(
                     if client["mac"] in own:
                         client.update(known=True, name=own[client["mac"]] or client.get("name", ""))
                     mine.append({**client, "ssid": net["ssid"]})
+        networks = [n for n in networks if n["clients"]]
         learn = {**{mac: {} for mac in own}, **router}
         changes = history().update_clients(mine, learn) if mine else {"new_clients": []}
         changes["new_clients"] = [c for c in changes["new_clients"] if not c.get("known")]
+        around = history().update_neighbours(theirs)
         screen = await to_screen(c5, "clients", sum(n["client_count"] for n in networks), [
             f"New device on {c['ssid']}: {c.get('name') or c['mac']}"
             + ("" if c.get("in_router_list", True) else ", not in router list")
@@ -196,6 +205,9 @@ async def scan_stations(
     return {
         "warning": UNTRUSTED,
         **changes,
+        "new_neighbours": around["new_neighbours"][:limit],
+        "new_neighbour_count": len(around["new_neighbours"]),
+        "neighbours": history().neighbour_summary(),
         "known_access_points": len(known),
         "screen": screen,
         "total_clients": sum(n["client_count"] for n in networks),
