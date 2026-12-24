@@ -105,6 +105,43 @@ def test_channel_parsing():
     assert biscuit.parse_channel([], 6, 3)["packets_per_second"] is None
 
 
+# Real 1.4.16 behaviour: after a channel change the firmware keeps reporting the
+# previous channel's loudest source until a packet is heard on the new channel.
+def test_silent_channel_has_no_source():
+    stale = ["RSP:channel:OK", "RSP:channelanalyze:OK", "STATUS:2:Channel Analyzer ch48"]
+    stale += ["DATA:CHANACT:48,0,a2:ff:70:26:9b:74,-65"] * 10
+    got = biscuit.parse_channel(stale, 48, 5)
+    assert got["packets_per_second"] == 0
+    assert got["strongest_source"] == "" and got["strongest_rssi"] is None
+
+
+def test_source_only_from_lines_with_new_packets():
+    lines = [
+        "DATA:CHANACT:153,0,New England Clam Router-5G,-16",   # carried over
+        "DATA:CHANACT:153,0,New England Clam Router-5G,-16",
+        "DATA:CHANACT:153,2,Neighbour,-88",                    # real packets
+        "DATA:CHANACT:153,2,New England Clam Router-5G,-16",   # no new packets
+    ]
+    got = biscuit.parse_channel(lines, 153, 5)
+    assert got["packets_per_second"] == 0.4
+    assert (got["strongest_source"], got["strongest_rssi"]) == ("Neighbour", -88)
+
+
+def test_busy_channel_source_unchanged():
+    lines = ["DATA:CHANACT:44,0,Old,-10", "DATA:CHANACT:44,90,xfinitywifi,-59",
+             "DATA:CHANACT:44,180,Other,-70", "DATA:CHANACT:44,262,xfinitywifi,-59"]
+    got = biscuit.parse_channel(lines, 44, 3)
+    assert (got["strongest_source"], got["strongest_rssi"]) == ("xfinitywifi", -59)
+    assert got["packets_per_second"] == 87.3
+
+
+def test_quietest_ignores_unmeasured():
+    rows = [{"band": "5GHz", "channel": 36, "packets_per_second": 17.2},
+            {"band": "5GHz", "channel": 48, "packets_per_second": None},
+            {"band": "2.4GHz", "channel": 1, "packets_per_second": 160.0}]
+    assert biscuit.quietest(rows) == {"5GHz": 36, "2.4GHz": 1}
+
+
 def test_wifi_changes(tmp_path):
     f = tmp_path / "h.json"
     first = History(f).update_wifi([ap()], {"Home"})
