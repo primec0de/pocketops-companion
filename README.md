@@ -66,6 +66,22 @@ Find the address with `bluetoothctl --timeout 12 scan le`.
 - Delete `history.json` in the history folder to start over.
 - History includes neighbours' network names. Keep it private.
 
+## Background scans
+
+`watch.py` runs the same scans from cron and sends new alerts at once, so they do
+not wait for a chat session:
+
+```
+*/10 * * * * /path/to/.venv/bin/python /path/to/watch.py --env ~/.config/pocketops/watch.env
+```
+
+Every run: `scan_wifi`, `scan_bluetooth`, `scan_stations`; `scan_zigbee` at most hourly.
+Alerts go to Telegram and/or any command you set, each once, and to the C5's screen.
+After 3 failed runs in a row it says the C5 is not answering, and says when it is back.
+It shares the scan lock with the tools, and skips a run if the last one is still going.
+Settings are in the docstring of `watch.py`. With `STATUS_FILE` it writes a JSON
+summary (counts, recent alerts, errors) that a dashboard can read.
+
 ## Safety
 
 - With Sentinel, `scan_bluetooth` asks devices for their names, which transmits Bluetooth scan
