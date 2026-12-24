@@ -55,6 +55,7 @@ Then run `hermes mcp test pocketops` and start a new session.
 | `WATCH_SSIDS` | Your own networks, comma-separated. Changes to these raise `alerts` |
 | `ROUTER_DEVICES` | Optional JSON file with the router's DHCP leases and neighbours, to name devices on your networks. Format in `devices.py` |
 | `DEVICE_NAMES` | Optional JSON file of your own names by IP address |
+| `KNOWN_DEVICES` | Optional JSON file of your own devices by address, `{"aa:bb:cc:dd:ee:ff": "Living room TV"}`. They are named in scans and never reported as new, even with no router lease |
 | `TRACKER_MIN_RSSI` | Optional. Weakest signal, in dBm, for a tag to count as lingering (default -60). Lower it to catch tags further away, at the cost of neighbours' tags |
 | `COMPANION_STATE` | History folder. Default `~/.local/state/pocketops-companion` |
 

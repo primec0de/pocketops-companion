@@ -233,6 +233,38 @@ def test_wifi_devices(use, monkeypatch, tmp_path):
     assert call(server.scan_stations)["new_clients"] == []
 
 
+def test_known_devices(use, monkeypatch, tmp_path):
+    use()
+    own = tmp_path / "known.json"
+    own.write_text(json.dumps({"AA-00-00-00-00-02": "Living room TV", "not a mac": "x", "aa:00:00:00:00:03": ""}))
+    monkeypatch.setattr(server, "KNOWN_DEVICES", str(own))
+    call(server.scan_wifi, 5)
+    call(server.scan_stations)
+    kind, before = RESULTS["scan_stations"]
+    extra = [{"bssid": AP, "client": m, "channel": 1, "rssi": -40, "frames": 1}
+             for m in ("aa:00:00:00:00:02", "aa:00:00:00:00:03", "aa:00:00:00:00:04")]
+    monkeypatch.setitem(RESULTS, "scan_stations", (kind, before + extra))
+    found = call(server.scan_stations)
+    assert [c["mac"] for c in found["new_clients"]] == ["aa:00:00:00:00:04"]
+    clients = {c["mac"]: c for c in found["your_networks"][0]["clients"]}
+    assert clients["aa:00:00:00:00:02"]["name"] == "Living room TV" and clients["aa:00:00:00:00:02"]["known"]
+    assert clients["aa:00:00:00:00:03"]["known"] and "in_router_list" not in clients["aa:00:00:00:00:03"]
+
+
+def test_known_device_seen_after_the_list_was_made(use, monkeypatch, tmp_path):
+    """An own device that turns up later is not new, even though history never saw it."""
+    use()
+    call(server.scan_wifi, 5)
+    call(server.scan_stations)
+    own = tmp_path / "known.json"
+    own.write_text(json.dumps({"aa:00:00:00:00:05": "TV"}))
+    monkeypatch.setattr(server, "KNOWN_DEVICES", str(own))
+    kind, before = RESULTS["scan_stations"]
+    monkeypatch.setitem(RESULTS, "scan_stations", (kind, before + [
+        {"bssid": AP, "client": "aa:00:00:00:00:05", "channel": 1, "rssi": -40, "frames": 1}]))
+    assert call(server.scan_stations)["new_clients"] == []
+
+
 def test_wifi_devices_without_a_router_file(use):
     use()
     call(server.scan_wifi, 5)
