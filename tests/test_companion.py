@@ -39,7 +39,70 @@ def test_names_are_sanitised():
 
 
 def test_only_passive_commands():
-    assert set(biscuit.SCANS.values()) == {"CMD:scanap:", "CMD:sniffbt:type=all"}
+    assert set(biscuit.SCANS.values()) == {
+        "CMD:scanap:", "CMD:sniffbt:type=all", "CMD:scansta:"}
+    assert biscuit.ANALYZE == "CMD:channelanalyze:"
+
+
+def test_allow_list():
+    for ok in ["CMD:scanap:", "CMD:scansta:", "CMD:channelanalyze:", "CMD:stopscan:",
+               "CMD:channel:-s 6", "CMD:channel:-s 149"]:
+        assert biscuit.allowed(ok), ok
+    for bad in ["CMD:deauth:", "CMD:attack:type=deauth", "CMD:channel:-s 14",
+                "CMD:channel:-s 6;CMD:deauth:", "CMD:channel:-s 6\nCMD:deauth:",
+                "CMD:evilportal:", "CMD:scansta:x", "CMD:channelanalyze:6"]:
+        assert not biscuit.allowed(bad), bad
+    with pytest.raises(biscuit.BiscuitError):
+        biscuit.set_channel(14)
+
+
+def test_session_refuses_unlisted_command():
+    with pytest.raises(biscuit.BiscuitError, match="allow-list"):
+        asyncio.run(biscuit.session("aa:bb:cc:dd:ee:ff", [("CMD:deauth:", 1)]))
+
+
+# Real scansta output (Biscuit DIY T-Dongle C5 1.4.16): address order varies.
+STA = [
+    "RSP:scansta:OK",
+    "DATA:STA:1c:f2:9a:5b:54:eb,08:33:ed:86:62:28,1,-50",   # client, AP
+    "DATA:STA:08:33:ed:86:62:28,5c:60:ba:8c:a0:30,1,-10",   # AP, client
+    "DATA:STA:08:33:ed:86:62:27,33:33:00:00:00:16,149,-20", # AP -> multicast
+    "DATA:STA:4e:03:aa:25:5d:28,a2:ff:70:26:9b:77,157,-69", # random client
+    "DATA:STA:4e:03:aa:25:5d:28,a2:ff:70:26:9b:77,157,-60",
+    "DATA:STA:44:11:46:5a:91:5c,12:22:33:44:55:66,4,-68",   # neither address known
+    "DATA:STA:9c:c9:eb:29:99:4a,01:80:c2:00:00:13,157,-85",
+    "DATA:STA:broken",
+    "STATUS:1:Scan stopped",
+]
+KNOWN = {"08:33:ed:86:62:28": "CenturyLink4230", "a2:ff:70:26:9b:77": "Hot\x1bSpot",
+         "08:33:ed:86:62:27": "Home-5G"}
+
+
+def test_station_parsing():
+    nets, unmatched = biscuit.parse_stations(STA, KNOWN)
+    assert [(n["bssid"], n["client_count"]) for n in nets] == [
+        ("08:33:ed:86:62:28", 2), ("a2:ff:70:26:9b:77", 1)]
+    home = nets[0]
+    assert home["ssid"] == "CenturyLink4230" and home["channel"] == 1
+    assert [c["mac"] for c in home["clients"]] == ["5c:60:ba:8c:a0:30", "1c:f2:9a:5b:54:eb"]
+    hot = nets[1]
+    assert hot["ssid"] == "HotSpot"  # cleaned
+    assert hot["clients"] == [{"mac": "4e:03:aa:25:5d:28", "rssi": -60, "randomized": True}]
+    assert unmatched == 1  # 44:11:.. <-> 12:22:.. has no known AP
+
+
+# Real channelanalyze output; the counter only rises, -99 = nothing heard.
+def test_channel_parsing():
+    lines = ["RSP:channelanalyze:OK", "STATUS:2:Channel Analyzer ch40",
+             "DATA:CHANACT:40,22,,-99", "DATA:CHANACT:40,124,62:45:b8:45:bb:4b,-81",
+             "DATA:CHANACT:40,200,ViWiFi,-77", "DATA:CHANACT:40,268,,-99",
+             "DATA:CHANACT:11,999,Other,-20", "RSP:stopscan:OK"]
+    got = biscuit.parse_channel(lines, 40, 3)
+    assert got == {"channel": 40, "band": "5GHz", "packets_per_second": 82.0,
+                   "strongest_rssi": -77, "strongest_source": "ViWiFi", "samples": 4}
+    idle = biscuit.parse_channel(["DATA:CHANACT:140,0,,-99"] * 5, 140, 3)
+    assert idle["packets_per_second"] == 0 and idle["strongest_rssi"] is None
+    assert biscuit.parse_channel([], 6, 3)["packets_per_second"] is None
 
 
 def test_wifi_changes(tmp_path):
