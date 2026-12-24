@@ -160,16 +160,19 @@ def parse_channel(lines, channel, seconds):
 
     Lines are `DATA:CHANACT:<channel>,<packet counter>,<loudest source>,<rssi>`;
     -99 means nothing heard. The counter only rises, so use the change over the
-    listening window.
+    listening window. After a channel change the firmware keeps repeating the
+    previous channel's loudest source until a packet arrives, so a source and
+    rssi only count from a line whose counter rose since the previous line.
     """
     counts, loudest, best = [], "", -99
     for line in lines:
         m = CHAN_LINE.fullmatch(line)
         if not m or int(m.group(1)) != channel:
             continue
-        counts.append(int(m.group(2)))
-        rssi = int(m.group(4))
-        if rssi > best and rssi != -99:
+        count, rssi = int(m.group(2)), int(m.group(4))
+        fresh = bool(counts) and count > counts[-1]
+        counts.append(count)
+        if fresh and rssi > best and rssi != -99:
             best, loudest = rssi, clean(m.group(3))
     packets = (max(counts) - min(counts)) if counts else 0
     return {
@@ -180,6 +183,17 @@ def parse_channel(lines, channel, seconds):
         "strongest_source": loudest,
         "samples": len(counts),
     }
+
+
+def quietest(results):
+    """Least busy measured channel per band."""
+    out = {}
+    for band in CHANNELS:
+        measured = [r for r in results
+                    if r["band"] == band and r["packets_per_second"] is not None]
+        if measured:
+            out[band] = min(measured, key=lambda r: r["packets_per_second"])["channel"]
+    return out
 
 
 @contextlib.asynccontextmanager

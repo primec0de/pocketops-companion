@@ -137,15 +137,10 @@ async def analyze_channels(
         raise ToolError(f"Channel analysis failed: {type(err).__name__}: {err}") from err
     if not any(r["samples"] for r in results):
         raise ToolError("The C5 returned no channel data.")
-    quietest = {}
-    for b in biscuit.CHANNELS:
-        measured = [r for r in results if r["band"] == b and r["packets_per_second"] is not None]
-        if measured:
-            quietest[b] = min(measured, key=lambda r: r["packets_per_second"])["channel"]
     return {
         "warning": UNTRUSTED,
         "seconds_per_channel": seconds,
-        "quietest": quietest,
+        "quietest": biscuit.quietest(results),
         "channels": results,
     }
 
