@@ -1,0 +1,182 @@
+"""USB client for a dongle running C5 Sentinel firmware (tdongle-sentinel, protocol v1).
+
+One JSON object per line each way. Names arrive as hex because strangers choose them.
+"""
+
+import asyncio
+import contextlib
+import errno
+import fcntl
+import itertools
+import json
+import os
+import select
+import termios
+import time
+import tty
+
+from biscuit import CHANNELS, BiscuitError, clean
+
+# Bluetooth SIG company numbers worth naming when a device gives no name.
+COMPANIES = {6: "Microsoft", 76: "Apple", 117: "Samsung", 135: "Garmin", 224: "Google"}
+
+MAX_LINE = 4096
+ids = itertools.count(1)
+
+
+class SentinelError(BiscuitError):
+    """A problem worth showing to the user as is."""
+
+
+@contextlib.contextmanager
+def open_port(path, wait=5):
+    """Open the serial port raw, for us alone. Retries: it vanishes while the C5 restarts."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            break
+        except OSError as err:
+            if err.errno not in (errno.ENOENT, errno.ENODEV, errno.ENXIO, errno.EBUSY, errno.EIO):
+                raise SentinelError(f"Cannot open the C5's USB port: {err.strerror}.") from err
+            if time.monotonic() > deadline:
+                raise SentinelError(
+                    "The C5 is not on USB, or another program is using it. Check that it is "
+                    "plugged in and running Sentinel firmware.") from err
+            time.sleep(0.25)
+    try:
+        fcntl.ioctl(fd, termios.TIOCEXCL)
+        tty.setraw(fd)
+        # Keep the control lines steady on close; dropping them can restart the C5.
+        attrs = termios.tcgetattr(fd)
+        attrs[2] &= ~termios.HUPCL
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        termios.tcflush(fd, termios.TCIOFLUSH)
+        yield fd
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.ioctl(fd, termios.TIOCNXCL)
+        os.close(fd)
+
+
+def write_all(fd, data, deadline):
+    while data:
+        if not select.select([], [fd], [], max(0, deadline - time.monotonic()))[1]:
+            raise SentinelError("The C5 is not accepting data over USB.")
+        data = data[os.write(fd, data):]
+
+
+def ask(fd, buffer, cmd, timeout, **fields):
+    """Send one request. Returns (list of result data, data of the final line)."""
+    number = next(ids)
+    deadline = time.monotonic() + timeout
+    request = {"v": 1, "id": number, "cmd": cmd, **fields}
+    write_all(fd, json.dumps(request).encode() + b"\n", deadline)
+    results = []
+    while True:
+        while (end := buffer.find(b"\n")) >= 0:
+            line = bytes(buffer[:end])
+            del buffer[:end + 1]
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue  # boot text, or half a line
+            if not isinstance(msg, dict) or msg.get("id") != number:
+                continue
+            if msg.get("ok") is False:
+                raise SentinelError(f"The C5 refused {cmd}: {clean(str(msg.get('err')))}.")
+            if msg.get("ok"):
+                return results, msg["data"]
+            results.append(msg["data"])
+        if len(buffer) > MAX_LINE:
+            buffer.clear()
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise SentinelError(f"The C5 did not finish {cmd} in time.")
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            raise SentinelError("The C5 disconnected from USB.")
+        buffer.extend(chunk)
+
+
+def talk(path, cmd=None, timeout=0, **fields):
+    """Wait until the firmware answers, then run cmd. Returns (results, final data)."""
+    try:
+        with open_port(path) as fd:
+            buffer = bytearray()
+            for attempt in range(6):  # it may be starting up
+                try:
+                    status = ask(fd, buffer, "status", 1)
+                    break
+                except SentinelError:
+                    if attempt == 5:
+                        raise SentinelError("The C5 is on USB but does not answer. Is it "
+                                            "running Sentinel firmware?") from None
+            return ask(fd, buffer, cmd, timeout, **fields) if cmd else status
+    except OSError as err:
+        raise SentinelError(f"The USB connection to the C5 failed: {err.strerror}.") from err
+
+
+def name_of(text):
+    return clean(bytes.fromhex(text).decode("utf-8", "replace"))
+
+
+def band_of(channel):
+    return "5GHz" if channel >= 32 else "2.4GHz"
+
+
+class Sentinel:
+    """Same methods as biscuit.Biscuit. Each scan returns (results, how many were left out)."""
+
+    def __init__(self, port):
+        self.port = port
+
+    async def _run(self, cmd, timeout, **fields):
+        results, end = await asyncio.to_thread(talk, self.port, cmd, timeout, **fields)
+        return results, end["dropped"]
+
+    async def status(self):
+        _, data = await asyncio.to_thread(talk, self.port)
+        return {"name": clean(data["fw"]), "version": clean(data["version"]),
+                "uptime_seconds": data["uptime_ms"] // 1000}
+
+    async def wifi(self, seconds):
+        found, dropped = await self._run("scan_wifi", seconds + 15, seconds=seconds)
+        aps = [{"ssid": name_of(a["ssid_hex"]), "bssid": a["bssid"], "band": band_of(a["channel"]),
+                "channel": a["channel"], "rssi": a["rssi"], "security": a["auth"]} for a in found]
+        return sorted(aps, key=lambda a: -a["rssi"]), dropped
+
+    async def bluetooth(self, seconds, names):
+        found, dropped = await self._run("scan_ble", seconds + 10, seconds=seconds, names=names)
+        devices = [{"name": name_of(d["name_hex"]), "mac": d["addr"], "rssi": d["rssi"], "type": "BLE",
+                    "maker": COMPANIES.get(d["company"], ""), "randomized": d["random"]} for d in found]
+        return sorted(devices, key=lambda d: -d["rssi"]), dropped
+
+    async def stations(self, seconds, known):
+        found, dropped = await self._run("scan_stations", seconds + 10, seconds=seconds)
+        nets = {}
+        for s in found:
+            net = nets.setdefault(s["bssid"], {
+                "ssid": clean(known.get(s["bssid"], "")), "bssid": s["bssid"],
+                "channel": s["channel"], "clients": []})
+            net["clients"].append({
+                "mac": s["client"],
+                "rssi": s["rssi"],  # None: only the access point's side was heard
+                "randomized": bool(int(s["client"][:2], 16) & 2),
+            })
+        for net in nets.values():
+            net["clients"].sort(key=lambda c: -999 if c["rssi"] is None else c["rssi"], reverse=True)
+            net["client_count"] = len(net["clients"])
+        return sorted(nets.values(), key=lambda n: (-n["client_count"], n["bssid"])), dropped
+
+    async def channels(self, band, seconds, known):
+        only = {} if band == "both" else {"band": band}
+        count = sum(len(c) for b, c in CHANNELS.items() if band in (b, "both"))
+        found, dropped = await self._run("analyze_channels", count * (seconds + 1) + 10,
+                                         seconds=seconds, **only)
+        return [{
+            "channel": c["channel"],
+            "band": band_of(c["channel"]),
+            "packets_per_second": round(c["frames"] * 1000 / c["ms"], 1),
+            "strongest_rssi": c["rssi"],
+            "strongest_source": clean(known.get(c["source"], "")) or c["source"] or "",
+        } for c in found], dropped

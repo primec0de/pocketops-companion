@@ -2,11 +2,13 @@
 
 A small [MCP](https://modelcontextprotocol.io) server that lets an AI agent such as
 [Hermes](https://github.com/NousResearch/hermes-agent) run **passive** Wi-Fi and Bluetooth
-scans through a LilyGO T-Dongle-C5 running Biscuit firmware, and see what changed since
-earlier scans.
+scans through a LilyGO T-Dongle-C5, and see what changed since earlier scans. The dongle
+runs either [Sentinel](https://github.com/primec0de/tdongle-sentinel) firmware (over USB) or
+Biscuit (over Bluetooth).
 
 ```
-Hermes ──MCP──► server.py ──Bluetooth──► C5 (Biscuit)
+Hermes ──MCP──► server.py ──USB────────► C5 (Sentinel)
+                          └─Bluetooth──► C5 (Biscuit)
 ```
 
 | Tool | Does |
@@ -19,8 +21,8 @@ Hermes ──MCP──► server.py ──Bluetooth──► C5 (Biscuit)
 
 ## Install (Raspberry Pi OS 64-bit, Python 3.11+)
 
-The C5 only needs USB power; data travels over Bluetooth. Close the Biscuit phone app,
-because only one device can connect at a time.
+With Biscuit, the C5 only needs USB power; data travels over Bluetooth. Close the Biscuit
+phone app, because only one device can connect at a time.
 
 ```bash
 git clone https://github.com/primec0de/pocketops-companion.git ~/pocketops-companion
@@ -46,7 +48,8 @@ Then run `hermes mcp test pocketops` and start a new session.
 
 | Setting | Meaning |
 | --- | --- |
-| `BISCUIT_ADDRESS` | Required. The C5's Bluetooth address; no other device is contacted |
+| `SENTINEL_PORT` | For Sentinel firmware: the C5's port under `/dev/serial/by-id/`. When set, Biscuit is not used |
+| `BISCUIT_ADDRESS` | For Biscuit firmware: the C5's Bluetooth address; no other device is contacted |
 | `WATCH_SSIDS` | Your own networks, comma-separated. Changes to these raise `alerts` |
 | `COMPANION_STATE` | History folder. Default `~/.local/state/pocketops-companion` |
 
@@ -61,7 +64,9 @@ Find the address with `bluetoothctl --timeout 12 scan le`.
 
 ## Safety
 
-- Only fixed listen-only commands can be sent: `scanap`, `sniffbt`, `scansta`, `channelanalyze`,
+- With Sentinel, `scan_bluetooth` asks devices for their names, which transmits Bluetooth scan
+  requests. Pass `names: false` to only listen. The other scans never transmit.
+- With Biscuit, only fixed listen-only commands can be sent: `scanap`, `sniffbt`, `scansta`, `channelanalyze`,
   `stopscan`, clock sync, and `channel -s N` with N from a fixed list. Every command passes an
   allow-list check before it is sent. Biscuit also has
   transmit and attack commands; there is deliberately no way to pass command text through.
