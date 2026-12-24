@@ -14,10 +14,11 @@ Hermes ──MCP──► server.py ──USB────────► C5 (Sen
 | Tool | Does |
 | --- | --- |
 | `scan_wifi` | Access points on 2.4 / 5 GHz, plus new ones, security changes and alerts |
-| `scan_bluetooth` | Nearby devices, plus names not seen before |
-| `scan_stations` | Client devices seen talking to known access points, grouped by network (run `scan_wifi` first) |
+| `scan_bluetooth` | Nearby devices, names not seen before, and item trackers such as AirTags that stay nearby |
+| `scan_stations` | Client devices seen talking to known access points, grouped by network, plus devices new to your own networks (run `scan_wifi` first) |
 | `analyze_channels` | Packets per second and strongest source on each channel in a fixed list, to help pick a router channel |
-| `c5_status` | Is the C5 powered and in range? |
+| `scan_zigbee` | Zigbee and Thread networks, plus new ones (Sentinel firmware only) |
+| `c5_status` | Is the C5 connected and answering? |
 
 ## Install (Raspberry Pi OS 64-bit, Python 3.11+)
 
@@ -51,6 +52,8 @@ Then run `hermes mcp test pocketops` and start a new session.
 | `SENTINEL_PORT` | For Sentinel firmware: the C5's port under `/dev/serial/by-id/`. When set, Biscuit is not used |
 | `BISCUIT_ADDRESS` | For Biscuit firmware: the C5's Bluetooth address; no other device is contacted |
 | `WATCH_SSIDS` | Your own networks, comma-separated. Changes to these raise `alerts` |
+| `ROUTER_DEVICES` | Optional JSON file with the router's DHCP leases and neighbours, to name devices on your networks. Format in `devices.py` |
+| `DEVICE_NAMES` | Optional JSON file of your own names by IP address |
 | `COMPANION_STATE` | History folder. Default `~/.local/state/pocketops-companion` |
 
 Find the address with `bluetoothctl --timeout 12 scan le`.
