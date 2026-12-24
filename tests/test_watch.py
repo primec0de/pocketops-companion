@@ -143,6 +143,8 @@ def test_telegram_is_plain_text(monkeypatch, tmp_path):
 def test_load_env(monkeypatch, tmp_path):
     monkeypatch.delenv("WATCH_X", raising=False)
     f = tmp_path / "w.env"
-    f.write_text("# comment\nWATCH_X=\"a,b\"\n\n")
+    monkeypatch.delenv("WATCH_Y", raising=False)
+    f.write_text("# comment\nWATCH_X=\"a,b\"\n\nWATCH_Y=python3 -c \"print(1)\"\n")
     watch.load_env(f)
     assert os.environ["WATCH_X"] == "a,b"
+    assert os.environ["WATCH_Y"] == 'python3 -c "print(1)"', "quotes inside a value are kept"

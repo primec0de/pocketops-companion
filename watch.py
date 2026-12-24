@@ -33,18 +33,25 @@ DOWN_AFTER_RUNS = 3  # say the C5 is down after this many failed runs in a row
 GIVE_UP_SECONDS = 86400  # stop retrying an alert nobody could be told about
 
 
+def unquote(value):
+    """Remove one pair of matching quotes around the whole value, nothing else."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
 def load_env(path):
     for line in Path(path).expanduser().read_text().splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+            os.environ.setdefault(key.strip(), unquote(value.strip()))
 
 
 def telegram_token(path):
     for line in Path(path).expanduser().read_text().splitlines():
         if line.startswith("TELEGRAM_BOT_TOKEN="):
-            return line.split("=", 1)[1].strip().strip('"').strip("'")
+            return unquote(line.split("=", 1)[1].strip())
     return None
 
 
