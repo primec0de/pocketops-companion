@@ -21,7 +21,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 AP = "08:33:ed:86:62:28"
 SCREEN = ["show_summary", "show_alert", "clear_alerts"]
 STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000,
-          "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN]}
+          "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN,
+                   "scan_attacks"]}
 RESULTS = {
     "scan_wifi": ("ap", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "", "channel": 149, "rssi": -70, "auth": "OPEN"},
@@ -39,6 +40,17 @@ RESULTS = {
         {"channel": 48, "ms": 3000, "frames": 0, "rssi": None, "source": None}]),
     "scan_zigbee": ("net", [
         {"pan": "0x1a2b", "channel": 15, "rssi": -70, "frames": 12, "kind": "zigbee"}]),
+    "scan_attacks": ("kick", [
+        {"bssid": AP, "source": "de:ad:be:ef:00:01", "kind": "deauth", "frames": 120, "broadcast": 118,
+         "protected": 0, "reason": 7, "channel": 1, "rssi": -41},
+        {"bssid": AP, "source": AP, "kind": "disassoc", "frames": 2, "broadcast": 0, "protected": 0,
+         "reason": 8, "channel": 1, "rssi": -9},
+        {"bssid": "02:11:22:33:44:55", "ssids_hex": ["486f6d650a1b5b6dff", "436166652057694669"],
+         "names_total": 2, "beacons": 1, "probe_responses": 30, "channel": 6, "rssi": -50},
+        {"bssid": "02:66:66:66:66:66", "ssids_hex": ["61", "62", "63", "64"], "names_total": 9,
+         "beacons": 0, "probe_responses": 40, "channel": 11, "rssi": -60},
+        {"bssid": "02:77:77:77:77:77", "ssids_hex": ["4775657374", "4d61696e"], "names_total": 2,
+         "beacons": 50, "probe_responses": 2, "channel": 36, "rssi": -70}]),
 }
 
 
@@ -295,6 +307,60 @@ def test_neighbours_kept_off_own_networks(use):
     call(server.scan_wifi, 5)
     call(server.scan_stations)
     assert server.history().data["neighbours"] == {}, "own clients are not neighbours"
+
+
+def test_attacks(use):
+    fake = use()
+    call(server.scan_wifi, 5)  # learns that AP announces the watched name
+    found = call(server.scan_attacks)
+    assert fake.requests[-1]["cmd"] == "scan_attacks" and fake.requests[-1]["seconds"] == 20
+    assert [k["frames"] for k in found["kicks"]] == [120, 2]
+    assert found["kicks"][0]["ssid"] == "Home[m\ufffd" and found["kicks"][0]["band"] == "2.4GHz"
+    alerts = found["alerts"]
+    assert len(alerts) == 3, alerts
+    assert alerts[0].startswith("Deauth attack on Home[m\ufffd (2.4GHz): 120 deauth frames from de:ad:be:ef:00:01")
+    assert "118 to every device" in alerts[0]
+    twin = [a for a in alerts if a.startswith("Fake access point 02:11:22:33:44:55 announces your network Home[m\ufffd")]
+    karma = [a for a in alerts if a.startswith("Karma access point 02:66:66:66:66:66")]
+    assert len(twin) == 1 and len(karma) == 1 and "9 network names" in karma[0]
+    assert not any("02:77" in a for a in alerts), "a guest network beaconing two names is normal"
+    assert not any("disassoc" in a for a in alerts), "2 frames from the AP itself are normal"
+    assert call(server.scan_attacks)["alerts"] == [], "reported once"
+    assert any(s["cmd"] == "show_alert" for s in fake.shown), "alerts reach the screen"
+    assert not any(s["cmd"] == "show_summary" and "attacks" in s for s in fake.shown), "no count line"
+
+
+def test_attack_rules():
+    from history import History, ATTACK_REPEAT
+    import tempfile, time as t
+    h = History(__import__("pathlib").Path(tempfile.mkdtemp()) / "h.json")
+    mine = {"08:33:ed:86:62:28"}
+    kick = {"bssid": "08:33:ed:86:62:28", "ssid": "Home", "source": "aa:bb:cc:dd:ee:ff", "kind": "deauth",
+            "frames": 20, "broadcast": 0, "protected": 9, "band": "2.4GHz"}
+    assert len(h.update_attacks([kick], [], mine, {"Home"})) == 1, "20 frames, mostly unprotected"
+    h2 = History(__import__("pathlib").Path(tempfile.mkdtemp()) / "h.json")
+    assert h2.update_attacks([{**kick, "frames": 19}], [], mine, {"Home"}) == [], "below the threshold"
+    assert h2.update_attacks([{**kick, "protected": 10}], [], mine, {"Home"}) == [], "half protected: 802.11w, the AP itself"
+    assert h2.update_attacks([{**kick, "bssid": "02:00:00:00:00:01"}], [], mine, {"Home"}) == [], "not our AP"
+    karma = {"bssid": "02:66:66:66:66:66", "ssids": ["a", "b", "c", "d"], "names_total": 4, "beacons": 5,
+             "probe_responses": 5, "band": "2.4GHz", "rssi": -60}
+    assert h2.update_attacks([], [karma], mine, {"Home"}) == [], "as many beacons as probe responses"
+    assert len(h2.update_attacks([], [{**karma, "probe_responses": 6}], mine, {"Home"})) == 1
+    twin = {**karma, "bssid": "08:33:ed:86:62:28", "ssids": ["Home", "x"], "names_total": 2}
+    assert h2.update_attacks([], [twin], mine, {"Home"}) == [], "our own AP"
+    # repeats after ATTACK_REPEAT
+    h.data["attacks"]["kick/08:33:ed:86:62:28/aa:bb:cc:dd:ee:ff"]["alerted"] -= ATTACK_REPEAT + 1
+    assert len(h.update_attacks([kick], [], mine, {"Home"})) == 1
+
+
+def test_attacks_need_new_firmware(use, monkeypatch):
+    fake = use()
+    monkeypatch.delitem(RESULTS, "scan_attacks")
+    with pytest.raises(ToolError, match="0.6.0"):
+        call(server.scan_attacks)
+    monkeypatch.setattr(server, "C5", Biscuit("aa:bb:cc:dd:ee:ff"))
+    with pytest.raises(ToolError, match="Sentinel"):
+        call(server.scan_attacks)
 
 
 def test_wifi_devices_without_a_router_file(use):

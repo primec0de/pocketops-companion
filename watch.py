@@ -7,6 +7,7 @@ KEY=VALUE lines, plus these, all optional:
 
   WATCH_NAMES           Ask Bluetooth devices for their names (transmits). Default 1
   WATCH_ZIGBEE_MINUTES  Run scan_zigbee at most this often. Default 60, 0 = never
+  WATCH_ATTACKS         Run scan_attacks every time (deauth floods, karma APs). Default 1
   TELEGRAM_ENV_FILE     File with a TELEGRAM_BOT_TOKEN=... line
   TELEGRAM_CHAT_ID      Where Telegram alerts go
   ALERT_COMMAND         Also run "ALERT_COMMAND <title> <text>" for each alert
@@ -116,11 +117,13 @@ def write_status(path, report):
     os.replace(tmp, path)
 
 
-async def scans(server, zigbee_due, names):
-    """Runs the scans. Returns the names of those that failed, with the reason."""
+async def scans(server, zigbee_due, names, attacks=True):
+    """Runs the scans. Returns (failed scans with the reason, how many ran)."""
     jobs = [("scan_wifi", lambda: server.scan_wifi(seconds=12, limit=5)),
             ("scan_bluetooth", lambda: server.scan_bluetooth(seconds=12, limit=5, names=names)),
             ("scan_stations", lambda: server.scan_stations(seconds=20, limit=5))]
+    if attacks:
+        jobs.append(("scan_attacks", lambda: server.scan_attacks(seconds=20, limit=5)))
     if zigbee_due:
         jobs.append(("scan_zigbee", lambda: server.scan_zigbee(seconds=16, limit=5)))
     errors = {}
@@ -129,7 +132,7 @@ async def scans(server, zigbee_due, names):
             await job()
         except Exception as err:
             errors[name] = str(err)[:200]
-    return errors
+    return errors, len(jobs)
 
 
 def zigbee_due(store, minutes):
@@ -186,11 +189,12 @@ async def run():
         names = os.environ.get("WATCH_NAMES", "1") not in ("0", "false", "no")
         due = zigbee_due(History(server.STATE / "history.json"),
                          int(os.environ.get("WATCH_ZIGBEE_MINUTES", "60")))
-        errors = await scans(server, due, names)
+        attacks = os.environ.get("WATCH_ATTACKS", "1") not in ("0", "false", "no")
+        errors, total = await scans(server, due, names, attacks)
         store = History(server.STATE / "history.json")
         state = State(server.STATE / "watch.json")
         sent = send_alerts(store, state)
-        health(state, errors, 4 if due else 3)
+        health(state, errors, total)
         state.save()
         if os.environ.get("STATUS_FILE"):
             write_status(os.environ["STATUS_FILE"], {
@@ -202,7 +206,7 @@ async def run():
                 "alerts": store.recent_alerts(),
                 "c5_down": state.data["down_sent"],
             })
-        print(f"{time.strftime('%F %T')} scans ok={3 + due - len(errors)} failed={len(errors)} "
+        print(f"{time.strftime('%F %T')} scans ok={total - len(errors)} failed={len(errors)} "
               f"alerts sent={sent}" + (f" errors={errors}" if errors else ""))
         return 0
 

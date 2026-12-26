@@ -8,6 +8,9 @@ from pathlib import Path
 LINGER_SECONDS = 3600  # a stray tag here this long is worth a look
 LINGER_SIGHTINGS = 3  # in this many scans
 TRACKER_MIN_RSSI = -60  # dBm; weaker tags are most likely next door
+KICK_FLOOD = 20  # deauth/disassoc frames from one sender in one scan
+KARMA_NAMES = 4  # distinct names from one access point, mostly in probe responses
+ATTACK_REPEAT = 6 * 3600  # seconds before the same attack is reported again
 MAX_ENTRIES = 5000  # someone nearby could broadcast endless fake networks
 
 
@@ -15,7 +18,7 @@ class History:
     def __init__(self, path: Path):
         self.path = path
         self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "neighbours": {}, "trackers": {},
-                     "zigbee": {}, "alerts": {}, "counts": {}}
+                     "zigbee": {}, "attacks": {}, "alerts": {}, "counts": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text()))
 
@@ -148,6 +151,51 @@ class History:
                 lingering.append({**d, "minutes_nearby": here // 60, "scans": entry["sightings"]})
         self._save()
         return lingering
+
+    def update_attacks(self, kicks, multis, own_bssids, watched):
+        """Returns alert texts for attacks on the user's networks, each at most once per
+        ATTACK_REPEAT. own_bssids: the user's access points; watched: their network names.
+
+        - a deauth/disassoc flood (KICK_FLOOD frames or more from one sender, mostly not
+          802.11w-protected) against one of the user's access points
+        - an access point that is not the user's, announcing one of the user's names
+          alongside other names (an evil twin answering many names)
+        - a karma access point: KARMA_NAMES or more names, mostly in probe responses
+        """
+        now, seen = int(time.time()), self.data["attacks"]
+        alerts = []
+
+        def once(key, text, **details):
+            old = seen.get(key)
+            if old and now - old.get("alerted", 0) < ATTACK_REPEAT:
+                seen[key] = {**old, "last_seen": now}
+                return
+            seen[key] = {**details, "first_seen": old["first_seen"] if old else now, "last_seen": now,
+                         "alerted": now}
+            alerts.append(text)
+
+        for k in kicks:
+            if (k["bssid"] in own_bssids and k["frames"] >= KICK_FLOOD
+                    and k["protected"] * 2 < k["frames"]):
+                name = k["ssid"] or k["bssid"]
+                to_all = f", {k['broadcast']} to every device" if k["broadcast"] else ""
+                once(f"kick/{k['bssid']}/{k['source']}",
+                     f"Deauth attack on {name} ({k['band']}): {k['frames']} {k['kind']} frames from "
+                     f"{k['source']}{to_all}", kind="kick", bssid=k["bssid"], source=k["source"])
+        for m in multis:
+            if m["bssid"] in own_bssids:
+                continue
+            mine = [s for s in m["ssids"] if s in watched]
+            if mine:
+                once(f"twin/{m['bssid']}",
+                     f"Fake access point {m['bssid']} announces your network {mine[0]} and "
+                     f"{m['names_total'] - 1} other name(s)", kind="twin", bssid=m["bssid"])
+            elif m["names_total"] >= KARMA_NAMES and m["probe_responses"] > m["beacons"]:
+                once(f"karma/{m['bssid']}",
+                     f"Karma access point {m['bssid']} ({m['band']}, {m['rssi']} dBm) answers "
+                     f"{m['names_total']} network names", kind="karma", bssid=m["bssid"])
+        self._save()
+        return alerts
 
     def update_zigbee(self, networks):
         first = not self.data["zigbee"]

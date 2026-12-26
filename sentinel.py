@@ -199,6 +199,30 @@ class Sentinel:
             net["client_count"] = len(net["clients"])
         return sorted(nets.values(), key=lambda n: (-n["client_count"], n["bssid"])), dropped
 
+    async def attacks(self, seconds, known):
+        """Deauth/disassoc senders and access points announcing several names."""
+        try:
+            found, dropped = await self._run("scan_attacks", seconds + 10, seconds=seconds)
+        except SentinelError as err:
+            if "unknown_cmd" in str(err):
+                raise SentinelError("Attack detection needs Sentinel firmware 0.6.0 or later on the C5.") from None
+            raise
+        kicks, multis = [], []
+        for d in found:
+            if "ssids_hex" in d:
+                multis.append({"bssid": d["bssid"], "ssids": [name_of(h) for h in d["ssids_hex"]],
+                               "names_total": d["names_total"], "beacons": d["beacons"],
+                               "probe_responses": d["probe_responses"], "channel": d["channel"],
+                               "band": band_of(d["channel"]), "rssi": d["rssi"]})
+            elif "source" in d:
+                kicks.append({"bssid": d["bssid"], "ssid": clean(known.get(d["bssid"], "")), "source": d["source"],
+                              "kind": d["kind"], "frames": d["frames"], "broadcast": d["broadcast"],
+                              "protected": d["protected"], "reason": d["reason"], "channel": d["channel"],
+                              "band": band_of(d["channel"]), "rssi": d["rssi"]})
+        kicks.sort(key=lambda k: -k["frames"])
+        multis.sort(key=lambda m: -m["names_total"])
+        return (kicks, multis), dropped
+
     async def zigbee(self, seconds):
         found, dropped = await self._run("scan_zigbee", seconds + 10, seconds=seconds)
         return sorted(found, key=lambda n: -n["rssi"]), dropped
