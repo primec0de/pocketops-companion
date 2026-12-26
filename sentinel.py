@@ -199,13 +199,15 @@ class Sentinel:
             net["client_count"] = len(net["clients"])
         return sorted(nets.values(), key=lambda n: (-n["client_count"], n["bssid"])), dropped
 
-    async def attacks(self, seconds, known):
-        """Deauth/disassoc senders and access points announcing several names."""
+    async def attacks(self, seconds, known, channels=()):
+        """Deauth/disassoc senders and access points announcing several names. channels:
+        the ones to stay on (the user's networks), or empty for every channel."""
+        only = {"channels": sorted(channels)[:8]} if channels else {}
         try:
-            found, dropped = await self._run("scan_attacks", seconds + 10, seconds=seconds)
+            found, dropped = await self._run("scan_attacks", seconds + 10, seconds=seconds, **only)
         except SentinelError as err:
             if "unknown_cmd" in str(err):
-                raise SentinelError("Attack detection needs Sentinel firmware 0.6.0 or later on the C5.") from None
+                raise SentinelError("Attack detection needs Sentinel firmware 0.6.1 or later on the C5.") from None
             raise
         kicks, multis = [], []
         for d in found:

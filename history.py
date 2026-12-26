@@ -54,6 +54,7 @@ class History:
             seen[ap["bssid"]] = {
                 "ssid": ap["ssid"] or old.get("ssid", ""),
                 "security": ap["security"],
+                "channel": ap.get("channel", old.get("channel")),
                 "first_seen": old.get("first_seen", now),
                 "last_seen": now,
             }

@@ -242,6 +242,12 @@ def own_bssids():
     return {bssid for bssid, ap in history().data["wifi"].items() if ap.get("ssid") in WATCHED}
 
 
+def own_channels():
+    """Channels the user's access points were last seen on."""
+    return {ap["channel"] for ap in history().data["wifi"].values()
+            if ap.get("ssid") in WATCHED and isinstance(ap.get("channel"), int)}
+
+
 @mcp.tool()
 async def scan_attacks(
     seconds: Annotated[int, Field(ge=10, le=60, description="How long to listen, hopping channels")] = 20,
@@ -249,17 +255,20 @@ async def scan_attacks(
 ) -> dict:
     """Listen for Wi-Fi attacks: deauthentication floods (frames that kick devices off a
     network) and access points announcing several network names (karma access points
-    and evil twins). Passive. `alerts` covers attacks on the user's own (watched)
-    networks, plus karma access points. A few deauth frames are normal; `kicks` lists
-    all senders heard. Run scan_wifi first so the user's access points are known.
-    Needs Sentinel firmware 0.6.0+. Takes about seconds + 5."""
+    and evil twins). Passive. Stays on the channels of the user's own (watched)
+    networks, where an attack on them must happen; `channels` says which ("all" until
+    scan_wifi has seen them). `alerts` covers attacks on the user's networks, plus karma
+    access points heard there. A few deauth frames are normal; `kicks` lists all senders
+    heard. Needs Sentinel firmware 0.6.1+. Takes about seconds + 5."""
     known = known_ssids()
+    channels = own_channels()
     async with radio() as c5:
-        (kicks, multis), dropped = await c5.attacks(seconds, known)
+        (kicks, multis), dropped = await c5.attacks(seconds, known, channels)
         alerts = history().update_attacks(kicks, multis, own_bssids(), WATCHED)
         screen = await to_screen(c5, None, 0, alerts)
     return {
         "warning": UNTRUSTED,
+        "channels": sorted(channels) or "all",
         "alerts": alerts,
         "kicks": kicks[:limit],
         "multi_name_access_points": multis[:limit],

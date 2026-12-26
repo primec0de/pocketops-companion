@@ -314,6 +314,7 @@ def test_attacks(use):
     call(server.scan_wifi, 5)  # learns that AP announces the watched name
     found = call(server.scan_attacks)
     assert fake.requests[-1]["cmd"] == "scan_attacks" and fake.requests[-1]["seconds"] == 20
+    assert fake.requests[-1]["channels"] == [1] and found["channels"] == [1], "stays on our AP's channel"
     assert [k["frames"] for k in found["kicks"]] == [120, 2]
     assert found["kicks"][0]["ssid"] == "Home[m\ufffd" and found["kicks"][0]["band"] == "2.4GHz"
     alerts = found["alerts"]
@@ -328,6 +329,14 @@ def test_attacks(use):
     assert call(server.scan_attacks)["alerts"] == [], "reported once"
     assert any(s["cmd"] == "show_alert" for s in fake.shown), "alerts reach the screen"
     assert not any(s["cmd"] == "show_summary" and "attacks" in s for s in fake.shown), "no count line"
+
+
+def test_attacks_before_any_wifi_scan(use):
+    fake = use()
+    found = call(server.scan_attacks)
+    assert "channels" not in fake.requests[-1] and found["channels"] == "all"
+    assert not any(a.startswith("Deauth") for a in found["alerts"]), "own APs not known yet: no deauth rule"
+    assert any(a.startswith("Fake access point") for a in found["alerts"]), "our name among others is still suspect"
 
 
 def test_attack_rules():
@@ -356,7 +365,7 @@ def test_attack_rules():
 def test_attacks_need_new_firmware(use, monkeypatch):
     fake = use()
     monkeypatch.delitem(RESULTS, "scan_attacks")
-    with pytest.raises(ToolError, match="0.6.0"):
+    with pytest.raises(ToolError, match="0.6.1"):
         call(server.scan_attacks)
     monkeypatch.setattr(server, "C5", Biscuit("aa:bb:cc:dd:ee:ff"))
     with pytest.raises(ToolError, match="Sentinel"):
