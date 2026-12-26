@@ -76,9 +76,11 @@ def screen_text(text):
 
 
 async def to_screen(c5, kind, count, alerts=()):
-    """Record the scan's count and alerts, then update the C5's screen. Never fails the scan."""
+    """Record the scan's count and alerts, then update the C5's screen. Never fails the scan.
+    kind None records no count (the screen has no line for it)."""
     store = history()
-    store.set_count(kind, count)
+    if kind:
+        store.set_count(kind, count)
     if alerts:
         store.add_alerts([screen_text(a) for a in alerts])
     summary = {k: v for k, v in store.summary().items() if v != ""}
@@ -233,6 +235,46 @@ async def scan_zigbee(
         screen = await to_screen(c5, "zigbee", len(found))
     return {"total": len(found), "changes": changes, "networks": found[:limit], "screen": screen,
             **incomplete(dropped)}
+
+
+def own_bssids():
+    """Access points seen announcing one of the user's (watched) network names."""
+    return {bssid for bssid, ap in history().data["wifi"].items() if ap.get("ssid") in WATCHED}
+
+
+def own_channels():
+    """Channels the user's access points were last seen on."""
+    return {ap["channel"] for ap in history().data["wifi"].values()
+            if ap.get("ssid") in WATCHED and isinstance(ap.get("channel"), int)}
+
+
+@mcp.tool()
+async def scan_attacks(
+    seconds: Annotated[int, Field(ge=10, le=60, description="How long to listen, hopping channels")] = 20,
+    limit: Limit = 25,
+) -> dict:
+    """Listen for Wi-Fi attacks: deauthentication floods (frames that kick devices off a
+    network) and access points announcing several network names (karma access points
+    and evil twins). Passive. Stays on the channels of the user's own (watched)
+    networks, where an attack on them must happen; `channels` says which ("all" until
+    scan_wifi has seen them). `alerts` covers attacks on the user's networks, plus karma
+    access points heard there. A few deauth frames are normal; `kicks` lists all senders
+    heard. Needs Sentinel firmware 0.6.1+. Takes about seconds + 5."""
+    known = known_ssids()
+    channels = own_channels()
+    async with radio() as c5:
+        (kicks, multis), dropped = await c5.attacks(seconds, known, channels)
+        alerts = history().update_attacks(kicks, multis, own_bssids(), WATCHED)
+        screen = await to_screen(c5, None, 0, alerts)
+    return {
+        "warning": UNTRUSTED,
+        "channels": sorted(channels) or "all",
+        "alerts": alerts,
+        "kicks": kicks[:limit],
+        "multi_name_access_points": multis[:limit],
+        "screen": screen,
+        **incomplete(dropped),
+    }
 
 
 @mcp.tool()

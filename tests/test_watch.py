@@ -23,6 +23,7 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(watch, "run_command", lambda title, text: None)
     monkeypatch.setenv("STATUS_FILE", str(tmp_path / "out" / "status.json"))
     monkeypatch.setenv("WATCH_ZIGBEE_MINUTES", "60")
+    monkeypatch.setenv("WATCH_ATTACKS", "0")  # attack alerts have their own test below
     return fake, sent, tmp_path
 
 
@@ -148,3 +149,14 @@ def test_load_env(monkeypatch, tmp_path):
     watch.load_env(f)
     assert os.environ["WATCH_X"] == "a,b"
     assert os.environ["WATCH_Y"] == 'python3 -c "print(1)"', "quotes inside a value are kept"
+
+
+def test_attack_scan_runs_and_alerts(setup, monkeypatch):
+    _, sent, tmp = setup
+    run()  # first run: notes where the alert list is, sends nothing
+    monkeypatch.setenv("WATCH_ATTACKS", "1")
+    run()
+    texts = [s for s in sent if "Deauth attack" in s or "Karma" in s or "Fake access point" in s]
+    assert texts, sent
+    log = json.loads((tmp / "out" / "status.json").read_text())
+    assert log["ok"] and not log["errors"]

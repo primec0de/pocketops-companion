@@ -318,6 +318,9 @@ class Biscuit:
     async def zigbee(self, seconds):
         raise BiscuitError("Zigbee and Thread scans need Sentinel firmware on the C5.")
 
+    async def attacks(self, seconds, known, channels=()):
+        raise BiscuitError("Attack detection needs Sentinel firmware 0.6.1 or later on the C5.")
+
     async def channels(self, band, seconds, known):
         self._check()
         channels = [c for b, chs in CHANNELS.items() if band in (b, "both") for c in chs]
