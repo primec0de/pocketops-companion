@@ -18,7 +18,7 @@ class History:
     def __init__(self, path: Path):
         self.path = path
         self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "neighbours": {}, "trackers": {},
-                     "zigbee": {}, "attacks": {}, "hidden": {}, "alerts": {}, "counts": {}}
+                     "zigbee": {}, "attacks": {}, "hidden": {}, "twins": {}, "alerts": {}, "counts": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text()))
 
@@ -195,6 +195,27 @@ class History:
                 once(f"karma/{m['bssid']}",
                      f"Karma access point {m['bssid']} ({m['band']}, {m['rssi']} dBm) answers "
                      f"{m['names_total']} network names", kind="karma", bssid=m["bssid"])
+        self._save()
+        return alerts
+
+    def update_twins(self, aps, watched, own):
+        """An access point announcing a watched network name that is not one of the user's
+        own addresses is an evil twin, alerted at most once per 6 hours (except the very
+        first time any name is recorded, which just learns the neighbourhood).
+        Returns alert strings."""
+        seen, now = self.data["twins"], int(time.time())
+        first = not seen
+        alerts = []
+        for ap in aps:
+            if ap["ssid"] in watched and ap["bssid"] not in own:
+                key = f"{ap['bssid']}/{ap['ssid']}"
+                old = seen.get(key)
+                alert = not first and (not old or now - old.get("alerted", 0) >= ATTACK_REPEAT)
+                if alert:
+                    alerts.append(f"Evil twin: {ap['ssid']} announced by {ap['bssid']} "
+                                  f"(channel {ap['channel']}, {ap['rssi']} dBm)")
+                seen[key] = {"first_seen": old["first_seen"] if old else now, "last_seen": now,
+                             "alerted": now if alert else (old.get("alerted", 0) if old else 0)}
         self._save()
         return alerts
 

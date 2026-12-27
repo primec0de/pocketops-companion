@@ -22,7 +22,7 @@ AP = "08:33:ed:86:62:28"
 SCREEN = ["show_summary", "show_alert", "clear_alerts"]
 STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000,
           "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN,
-                   "scan_attacks", "test_deauth", "learn_hidden"]}
+                   "scan_attacks", "test_deauth", "learn_hidden", "ble_read", "scan_probe"]}
 RESULTS = {
     "scan_wifi": ("ap", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "", "channel": 149, "rssi": -70, "auth": "OPEN"},
@@ -43,6 +43,13 @@ RESULTS = {
     "learn_hidden": ("hidden", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "48696464656e", "channel": 149, "rssi": -70}]),
     "test_deauth": ("test_deauth", [{"sent": 3, "failed": 0, "acked": 3}]),
+    "ble_read": ("ble_read", [{"addr": "01:02:03:04:05:06", "random": True, "ok": True, "found": True,
+                               "name": "Govee", "model": "H619D"}]),
+    "scan_probe": ("ap", [
+        {"bssid": AP, "ssid_hex": "486f6d650a1b5b6dff", "channel": 1, "rssi": -8, "auth": "WPA2_PSK"},
+        {"bssid": "02:aa:bb:cc:dd:ee", "ssid_hex": "486f6d650a1b5b6dff", "channel": 11, "rssi": -62, "auth": "OPEN"},
+        {"bssid": "02:77:77:77:77:77", "ssid_hex": "536f6d654e6574776f726b", "channel": 6, "rssi": -88, "auth": "WPA2_PSK"}], [
+        {"bssid": "02:66:66:66:66:66", "channel": 149, "rssi": -70}], ["px7f3a"]),
     "scan_attacks": ("kick", [
         {"bssid": AP, "source": "de:ad:be:ef:00:01", "kind": "deauth", "frames": 120, "broadcast": 118,
          "protected": 0, "reason": 7, "channel": 1, "rssi": -41},
@@ -83,10 +90,14 @@ class FakeC5:
                 caps = STATUS["caps"] if self.screen else STATUS["caps"][:5]
                 self.send({**head, "ok": True, "type": "status", "data": {**STATUS, "caps": caps}})
             elif req["cmd"] in RESULTS:
-                kind, items = RESULTS[req["cmd"]]
+                kind, items, *extra = RESULTS[req["cmd"]]
                 self.send({"v": 1, "id": 99999, "type": kind, "data": {"stale": True}})
                 for item in items:
                     self.send({**head, "type": kind, "data": item})
+                for extra_group in extra:
+                    for item in extra_group:
+                        self.send({**head, "type": "probe_info" if isinstance(item, str) else "karma",
+                                   "data": {"canary": item} if isinstance(item, str) else item})
                 self.send({**head, "ok": True, "type": "done",
                            "data": {"count": len(items), "dropped": self.dropped}})
             elif req["cmd"] in SCREEN and self.screen:
@@ -338,7 +349,7 @@ def test_attacks_before_any_wifi_scan(use):
     fake = use()
     found = call(server.scan_attacks)
     assert "channels" not in fake.requests[-1] and found["channels"] == "all"
-    assert not any(a.startswith("Deauth") for a in found["alerts"]), "own APs not known yet: no deauth rule"
+    assert any(a.startswith("Deauth") for a in found["alerts"]), "own BSSIDs are compiled in, so the deauth rule applies immediately"
     assert any(a.startswith("Fake access point") for a in found["alerts"]), "our name among others is still suspect"
 
 
@@ -530,3 +541,41 @@ def test_stations_stays_on_own_channels(use):
     call(server.scan_wifi, 5)
     result = call(server.scan_stations, 20)
     assert fake.requests[-1]["channels"] == [1] and result["channels"] == [1]
+
+
+def test_probe_evil_twin_and_karma(use):
+    fake = use()
+    call(server.scan_wifi, 5)
+    first = call(server.scan_probe)
+    assert fake.requests[-1]["cmd"] == "scan_probe" and fake.requests[-1]["channels"] == [1]
+    assert first["alerts"] == [
+        "Karma access point 02:66:66:66:66:66 answered a made-up name (channel 149)"], "karma is never learned"
+    assert first["canary"] == "px7f3a" and len(first["karma"]) == 1
+    second = call(server.scan_probe)
+    assert any(a.startswith("Evil twin: Home[m\ufffd announced by 02:aa:bb:cc:dd:ee") for a in second["alerts"])
+    assert any(a.startswith("Karma access point 02:66:66:66:66:66 answered a made-up name") for a in second["alerts"])
+    assert not any("02:77:77:77:77:77" in a for a in second["alerts"]), "unrelated networks are not twins"
+    third = call(server.scan_probe)
+    assert [a for a in third["alerts"] if a.startswith("Evil twin")] == [], "twin known after the first alert"
+    assert call(server.scan_probe, channels=[1, 149])["networks"][0]["ssid"] == "Home[m\ufffd"
+    assert "02:aa:bb:cc:dd:ee" not in server.own_bssids(), "a stranger claiming a watched name is not our AP"
+
+
+def test_ble_read_tool(use):
+    fake = use()
+    result = call(server.ble_read, "01:02:03:04:05:06", True)
+    req = fake.requests[-1]
+    assert req["cmd"] == "ble_read" and req["addr"] == "01:02:03:04:05:06" and req["random"] is True
+    assert result["device"]["name"] == "Govee" and result["device"]["model"] == "H619D"
+    with pytest.raises(ToolError, match="addr must be aa:bb"):
+        call(server.ble_read, "not-a-mac")
+
+
+def test_080_tools_need_new_firmware(use, monkeypatch):
+    use()
+    monkeypatch.delitem(RESULTS, "scan_probe")
+    monkeypatch.delitem(RESULTS, "ble_read")
+    with pytest.raises(ToolError, match="0.8.0"):
+        call(server.scan_probe)
+    with pytest.raises(ToolError, match="0.8.0"):
+        call(server.ble_read, "01:02:03:04:05:06")

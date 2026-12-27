@@ -50,6 +50,8 @@ async def radio():
             yield C5
     except biscuit.BiscuitError as err:
         raise ToolError(str(err)) from err
+    except ValueError as err:  # bad arguments should be a clean message, not "Scan failed"
+        raise ToolError(str(err)) from err
     except Exception as err:  # Bluetooth stack errors vary by platform
         raise ToolError(f"Scan failed: {type(err).__name__}: {err}") from err
 
@@ -96,9 +98,16 @@ def need(found):
         raise biscuit.BiscuitError("The scan returned nothing, so history was not updated.")
 
 
+# Mitch's router's four access points, compiled into the firmware's deauth allowlist.
+# Keep in sync with DEAUTH_OWN_BSSIDS in tdongle-sentinel/c5-sentinel/main/frames.h.
+OWN_BSSIDS = {"0a:33:ed:86:62:28", "08:33:ed:86:62:28",
+              "08:33:ed:86:62:27", "0a:33:ed:86:62:27"}
+
+
 def own_bssids():
-    """Access points seen announcing one of the user's (watched) network names."""
-    return {bssid for bssid, ap in history().data["wifi"].items() if ap.get("ssid") in WATCHED}
+    """The user's own access points. A stranger announcing a watched name must NOT
+    become 'own' here or the evil-twin sweep would ignore it."""
+    return set(OWN_BSSIDS)
 
 
 def own_channels():
@@ -277,6 +286,49 @@ async def scan_attacks(
         "screen": screen,
         **incomplete(dropped),
     }
+
+
+@mcp.tool()
+async def scan_probe(
+    channels: Annotated[list[int] | None, Field(description="Channels to probe (default all driver channels)")] = None,
+    limit: Limit = 25,
+) -> dict:
+    """Active Wi-Fi probe scan (sends probe requests, unlike every other scan).
+    Pass 1 broadcast-discovers every nearby access point fast; any one of them
+    announcing one of your watched names on an address that is not your own access
+    point is an **evil twin** and becomes an alert (re-alerts while it remains
+    unknown;
+    the very first call only learns the neighbourhood). Pass 2 probes a per-boot
+    random canary name: any access point answering it is a **karma AP** (reported
+    immediately, no threshold). Expect up to ~2 minutes across all channels, less
+    if `channels` limits the list. Needs Sentinel 0.8.0+."""
+    watch = WATCHED
+    own = own_bssids()
+    async with radio() as c5:
+        (aps, karma, canary), dropped = await c5.probe(channels or own_channels())
+        alerts = history().update_twins(aps, watch, own)
+        alerts += [f"Karma access point {k['bssid']} answered a made-up name (channel {k['channel']})" for k in karma]
+        screen = await to_screen(c5, None, 0, alerts)
+    aps.sort(key=lambda a: (a["ssid"] not in watch, a["rssi"]))
+    return {"warning": UNTRUSTED, "alerts": alerts, "canary": canary, "karma": karma,
+            "networks": aps[:limit], "found": len(aps), "screen": screen, **incomplete(dropped)}
+
+
+@mcp.tool()
+async def ble_read(
+    address: Annotated[str, Field(description="Bluetooth address aa:bb:cc:dd:ee:ff")],
+    random_addr: Annotated[bool, Field(description="Random (private) BLE address, as opposed to public")] = False,
+) -> dict:
+    """Connect to one BLE device and read its Device Name and Model Number, then
+    disconnect. Read-only: no pairing, no bonding, no writes. Use it to identify a
+    specific device a scan already found; the watcher never calls this. The C5
+    connects from a fresh random address so the peer never sees its burn MAC.
+    Needs Sentinel 0.8.0+. A device that moved away or requires pairing returns
+    ok=false rather than stalling."""
+    async with radio() as c5:
+        result = await c5.ble_read(address, random_addr)
+    return {"warning": UNTRUSTED, "device": result,
+            "note": "Read-only connection: name and model only. Serial numbers are not collected."}
 
 
 @mcp.tool()
