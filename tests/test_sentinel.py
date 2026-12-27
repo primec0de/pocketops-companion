@@ -495,6 +495,14 @@ def test_learn_hidden(use):
     assert found["screen"] == "updated"
 
 
+def test_hidden_name_fills_wifi_history(use):
+    fake = use()
+    call(server.scan_wifi, 5)  # aa:...:01 on ch 149 has an empty ssid in RESULTS
+    assert server.history().data["wifi"]["aa:aa:aa:aa:aa:01"]["ssid"] == ""
+    call(server.learn_hidden, 20)
+    assert server.history().data["wifi"]["aa:aa:aa:aa:aa:01"]["ssid"] == "Hidden"
+
+
 def test_test_deauth(use):
     fake = use()
     result = call(server.test_deauth, 4)

@@ -209,6 +209,9 @@ class History:
             seen[h["bssid"]] = {"ssid": h["ssid"], "channel": h["channel"],
                                 "rssi": h["rssi"], "first_seen": old["first_seen"] if old else now,
                                 "last_seen": now}
+            ap = self.data["wifi"].get(h["bssid"])
+            if ap and not ap["ssid"]:  # scan_wifi saw it hidden: now it has a name
+                ap["ssid"] = h["ssid"]
         self._save()
         return new
 
