@@ -257,6 +257,17 @@ class Sentinel:
             raise
         return found
 
+    async def calibrate(self, frames):
+        """Inject known deauth frames at our own AP, then count what our own
+        receiver heard. The firmware allowlist decides the target."""
+        try:
+            found, _ = await self._run("test_calibrate", 30, frames=frames)
+        except SentinelError as err:
+            if "unknown_cmd" in str(err):
+                raise SentinelError("Calibration needs Sentinel firmware 0.8.1 or later on the C5.") from None
+            raise
+        return found
+
     async def attacks(self, seconds, known, channels=()):
         """Deauth/disassoc senders and access points announcing several names. channels:
         the ones to stay on (the user's networks), or empty for every channel."""

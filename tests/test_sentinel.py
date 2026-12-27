@@ -22,7 +22,8 @@ AP = "08:33:ed:86:62:28"
 SCREEN = ["show_summary", "show_alert", "clear_alerts"]
 STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000,
           "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN,
-                   "scan_attacks", "test_deauth", "learn_hidden", "ble_read", "scan_probe"]}
+                   "scan_attacks", "test_deauth", "learn_hidden", "ble_read", "scan_probe",
+                   "test_calibrate"]}
 RESULTS = {
     "scan_wifi": ("ap", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "", "channel": 149, "rssi": -70, "auth": "OPEN"},
@@ -43,6 +44,7 @@ RESULTS = {
     "learn_hidden": ("hidden", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "48696464656e", "channel": 149, "rssi": -70}]),
     "test_deauth": ("test_deauth", [{"sent": 3, "failed": 0, "acked": 3}]),
+    "test_calibrate": ("test_deauth", [{"sent": 6, "failed": 0, "acked": 6, "heard": 2}]),
     "ble_read": ("ble_read", [{"addr": "01:02:03:04:05:06", "random": True, "ok": True, "found": True,
                                "name": "Govee", "model": "H619D"}]),
     "scan_probe": ("ap", [
@@ -561,6 +563,15 @@ def test_probe_evil_twin_and_karma(use):
     assert "02:aa:bb:cc:dd:ee" not in server.own_bssids(), "a stranger claiming a watched name is not our AP"
 
 
+def test_test_calibrate(use):
+    fake = use()
+    result = call(server.test_calibrate, 6)
+    req = fake.requests[-1]
+    assert req == {"v": 1, "id": req["id"], "cmd": "test_calibrate", "frames": 6}, "no target from host"
+    assert result["result"] == [{"sent": 6, "failed": 0, "acked": 6, "heard": 2}]
+    assert "cannot receive its own" in result["note"]
+
+
 def test_ble_read_tool(use):
     fake = use()
     result = call(server.ble_read, "01:02:03:04:05:06", True)
@@ -575,6 +586,9 @@ def test_080_tools_need_new_firmware(use, monkeypatch):
     use()
     monkeypatch.delitem(RESULTS, "scan_probe")
     monkeypatch.delitem(RESULTS, "ble_read")
+    monkeypatch.delitem(RESULTS, "test_calibrate")
+    with pytest.raises(ToolError, match="0.8.1"):
+        call(server.test_calibrate)
     with pytest.raises(ToolError, match="0.8.0"):
         call(server.scan_probe)
     with pytest.raises(ToolError, match="0.8.0"):
