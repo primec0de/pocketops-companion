@@ -22,7 +22,7 @@ AP = "08:33:ed:86:62:28"
 SCREEN = ["show_summary", "show_alert", "clear_alerts"]
 STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000,
           "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN,
-                   "scan_attacks"]}
+                   "scan_attacks", "test_deauth", "learn_hidden"]}
 RESULTS = {
     "scan_wifi": ("ap", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "", "channel": 149, "rssi": -70, "auth": "OPEN"},
@@ -40,6 +40,9 @@ RESULTS = {
         {"channel": 48, "ms": 3000, "frames": 0, "rssi": None, "source": None}]),
     "scan_zigbee": ("net", [
         {"pan": "0x1a2b", "channel": 15, "rssi": -70, "frames": 12, "kind": "zigbee"}]),
+    "learn_hidden": ("hidden", [
+        {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "48696464656e", "channel": 149, "rssi": -70}]),
+    "test_deauth": ("test_deauth", [{"sent": 3, "failed": 0, "acked": 3}]),
     "scan_attacks": ("kick", [
         {"bssid": AP, "source": "de:ad:be:ef:00:01", "kind": "deauth", "frames": 120, "broadcast": 118,
          "protected": 0, "reason": 7, "channel": 1, "rssi": -41},
@@ -477,3 +480,53 @@ def test_screen_is_optional(use, monkeypatch):
 
 def test_biscuit_has_no_screen():
     assert asyncio.run(Biscuit("aa:bb:cc:dd:ee:ff").show({}, [])) is False
+
+
+def test_learn_hidden(use):
+    fake = use()
+    call(server.scan_wifi, 5)
+    found = call(server.learn_hidden, 20)
+    req = fake.requests[-1]
+    assert req["cmd"] == "learn_hidden" and req["channels"] == [1]
+    assert found["learned"] == [{"bssid": "aa:aa:aa:aa:aa:01", "ssid": "Hidden", "channel": 149,
+                                "band": "5GHz", "rssi": -70}]
+    assert len(found["new"]) == 1
+    assert call(server.learn_hidden)["new"] == [], "same name learned once"
+    assert found["screen"] == "updated"
+
+
+def test_hidden_name_fills_wifi_history(use):
+    fake = use()
+    call(server.scan_wifi, 5)  # aa:...:01 on ch 149 has an empty ssid in RESULTS
+    assert server.history().data["wifi"]["aa:aa:aa:aa:aa:01"]["ssid"] == ""
+    call(server.learn_hidden, 20)
+    assert server.history().data["wifi"]["aa:aa:aa:aa:aa:01"]["ssid"] == "Hidden"
+
+
+def test_test_deauth(use):
+    fake = use()
+    result = call(server.test_deauth, 4)
+    req = fake.requests[-1]
+    assert req == {"v": 1, "id": req["id"], "cmd": "test_deauth", "frames": 4}, "no MAC or channel from host"
+    assert result["result"] == [{"sent": 3, "failed": 0, "acked": 3}]
+    assert "your own" in result["note"]
+
+
+def test_new_tools_need_new_firmware(use, monkeypatch):
+    use()
+    monkeypatch.delitem(RESULTS, "learn_hidden")
+    monkeypatch.delitem(RESULTS, "test_deauth")
+    with pytest.raises(ToolError, match="0.7.0"):
+        call(server.learn_hidden)
+    with pytest.raises(ToolError, match="0.7.0"):
+        call(server.test_deauth)
+    monkeypatch.setattr(server, "C5", Biscuit("aa:bb:cc:dd:ee:ff"))
+    with pytest.raises(ToolError, match="Sentinel"):
+        call(server.test_deauth)
+
+
+def test_stations_stays_on_own_channels(use):
+    fake = use()
+    call(server.scan_wifi, 5)
+    result = call(server.scan_stations, 20)
+    assert fake.requests[-1]["channels"] == [1] and result["channels"] == [1]
