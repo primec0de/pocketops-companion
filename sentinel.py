@@ -182,8 +182,9 @@ class Sentinel:
                 "randomized": d["random"], "tracker": recognise(maker, service)})
         return sorted(devices, key=lambda d: -d["rssi"]), dropped
 
-    async def stations(self, seconds, known):
-        found, dropped = await self._run("scan_stations", seconds + 10, seconds=seconds)
+    async def stations(self, seconds, known, channels=()):
+        only = {"channels": sorted(channels)[:8]} if channels else {}
+        found, dropped = await self._run("scan_stations", seconds + 10, seconds=seconds, **only)
         nets = {}
         for s in found:
             net = nets.setdefault(s["bssid"], {
@@ -198,6 +199,29 @@ class Sentinel:
             net["clients"].sort(key=lambda c: -999 if c["rssi"] is None else c["rssi"], reverse=True)
             net["client_count"] = len(net["clients"])
         return sorted(nets.values(), key=lambda n: (-n["client_count"], n["bssid"])), dropped
+
+    async def learn_hidden(self, seconds, channels=()):
+        """Learn hidden network names from directed probe requests, without transmitting."""
+        only = {"channels": sorted(channels)[:8]} if channels else {}
+        try:
+            found, dropped = await self._run("learn_hidden", seconds + 10, seconds=seconds, **only)
+        except SentinelError as err:
+            if "unknown_cmd" in str(err):
+                raise SentinelError("Hidden-name learning needs Sentinel firmware 0.7.0 or later on the C5.") from None
+            raise
+        return ([{"bssid": d["bssid"], "ssid": name_of(d["ssid_hex"]), "channel": d["channel"],
+                  "band": band_of(d["channel"]), "rssi": d["rssi"]} for d in found], dropped)
+
+    async def deauth_test(self, frames):
+        """Send a few directed deauth frames to one of the user's own access points.
+        The firmware's allowlist decides the target; this only supplies a frame count."""
+        try:
+            found, _ = await self._run("test_deauth", 20, frames=frames)
+        except SentinelError as err:
+            if "unknown_cmd" in str(err):
+                raise SentinelError("The defensive deauth test needs Sentinel firmware 0.7.0 or later on the C5.") from None
+            raise
+        return found
 
     async def attacks(self, seconds, known, channels=()):
         """Deauth/disassoc senders and access points announcing several names. channels:

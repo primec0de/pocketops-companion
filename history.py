@@ -18,7 +18,7 @@ class History:
     def __init__(self, path: Path):
         self.path = path
         self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "neighbours": {}, "trackers": {},
-                     "zigbee": {}, "attacks": {}, "alerts": {}, "counts": {}}
+                     "zigbee": {}, "attacks": {}, "hidden": {}, "alerts": {}, "counts": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text()))
 
@@ -197,6 +197,20 @@ class History:
                      f"{m['names_total']} network names", kind="karma", bssid=m["bssid"])
         self._save()
         return alerts
+
+    def update_hidden(self, learned):
+        """Names of hidden networks learned passively. Returns those never learned before."""
+        seen = self.data["hidden"]
+        now, new = int(time.time()), []
+        for h in learned:
+            old = seen.get(h["bssid"])
+            if not old or old.get("ssid") != h["ssid"]:
+                new.append(h)
+            seen[h["bssid"]] = {"ssid": h["ssid"], "channel": h["channel"],
+                                "rssi": h["rssi"], "first_seen": old["first_seen"] if old else now,
+                                "last_seen": now}
+        self._save()
+        return new
 
     def update_zigbee(self, networks):
         first = not self.data["zigbee"]
