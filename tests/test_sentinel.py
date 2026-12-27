@@ -42,7 +42,7 @@ RESULTS = {
         {"pan": "0x1a2b", "channel": 15, "rssi": -70, "frames": 12, "kind": "zigbee"}]),
     "learn_hidden": ("hidden", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "48696464656e", "channel": 149, "rssi": -70}]),
-    "test_deauth": ("test_deauth", [{"sent": 3, "failures": 0}]),
+    "test_deauth": ("test_deauth", [{"sent": 3, "failed": 0, "acked": 3}]),
     "scan_attacks": ("kick", [
         {"bssid": AP, "source": "de:ad:be:ef:00:01", "kind": "deauth", "frames": 120, "broadcast": 118,
          "protected": 0, "reason": 7, "channel": 1, "rssi": -41},
@@ -508,7 +508,7 @@ def test_test_deauth(use):
     result = call(server.test_deauth, 4)
     req = fake.requests[-1]
     assert req == {"v": 1, "id": req["id"], "cmd": "test_deauth", "frames": 4}, "no MAC or channel from host"
-    assert result["result"] == [{"sent": 3, "failures": 0}]
+    assert result["result"] == [{"sent": 3, "failed": 0, "acked": 3}]
     assert "your own" in result["note"]
 
 
