@@ -10,6 +10,7 @@ import fcntl
 import itertools
 import json
 import os
+import re
 import select
 import termios
 import time
@@ -199,6 +200,39 @@ class Sentinel:
             net["clients"].sort(key=lambda c: -999 if c["rssi"] is None else c["rssi"], reverse=True)
             net["client_count"] = len(net["clients"])
         return sorted(nets.values(), key=lambda n: (-n["client_count"], n["bssid"])), dropped
+
+    async def ble_read(self, address, random_addr=False):
+        """One read-only GATT connection: Device Name and Model Number only."""
+        address = str(address).lower()
+        if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", address):
+            raise ValueError("addr must be aa:bb:cc:dd:ee:ff")
+        try:
+            found, _ = await self._run("ble_read", 20, addr=address, random=bool(random_addr))
+        except SentinelError as err:
+            if "unknown_cmd" in str(err):
+                raise SentinelError("ble_read needs Sentinel firmware 0.8.0 or later on the C5.") from None
+            raise
+        return found[0] if found else {"addr": address, "ok": False, "found": False}
+
+    async def probe(self, channels=()):
+        """Active probe scan. Returns ((aps, karma, canary_name), dropped)."""
+        only = {"channels": sorted(channels)[:8]} if channels else {}
+        try:
+            found, dropped = await self._run("scan_probe", 120, **only)
+        except SentinelError as err:
+            if "unknown_cmd" in str(err):
+                raise SentinelError("scan_probe needs Sentinel firmware 0.8.0 or later on the C5.") from None
+            raise
+        aps, karma, canary = [], [], ""
+        for d in found:
+            if "ssid_hex" in d:
+                aps.append({"bssid": d["bssid"], "ssid": name_of(d["ssid_hex"]), "channel": d["channel"],
+                            "band": band_of(d["channel"]), "rssi": d["rssi"], "security": d["auth"]})
+            elif "bssid" in d and "channel" in d:
+                karma.append({"bssid": d["bssid"], "channel": d["channel"], "rssi": d["rssi"]})
+            elif "canary" in d:
+                canary = d["canary"]
+        return (aps, karma, canary), dropped
 
     async def learn_hidden(self, seconds, channels=()):
         """Learn hidden network names from directed probe requests, without transmitting."""

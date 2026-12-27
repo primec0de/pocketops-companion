@@ -318,6 +318,12 @@ class Biscuit:
     async def zigbee(self, seconds):
         raise BiscuitError("Zigbee and Thread scans need Sentinel firmware on the C5.")
 
+    async def ble_read(self, address, random_addr=False):
+        raise BiscuitError("ble_read needs Sentinel firmware on the C5.")
+
+    async def probe(self, channels=()):
+        raise BiscuitError("scan_probe needs Sentinel firmware on the C5.")
+
     async def learn_hidden(self, seconds, channels=()):
         raise BiscuitError("Hidden-name learning needs Sentinel firmware on the C5.")
 
