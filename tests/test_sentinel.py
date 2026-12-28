@@ -23,7 +23,7 @@ SCREEN = ["show_summary", "show_alert", "clear_alerts"]
 STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000,
           "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN,
                    "scan_attacks", "test_deauth", "learn_hidden", "ble_read", "scan_probe",
-                   "test_calibrate"]}
+                   "test_calibrate", "test_pmf"]}
 RESULTS = {
     "scan_wifi": ("ap", [
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "", "channel": 149, "rssi": -70, "auth": "OPEN"},
@@ -45,6 +45,8 @@ RESULTS = {
         {"bssid": "aa:aa:aa:aa:aa:01", "ssid_hex": "48696464656e", "channel": 149, "rssi": -70}]),
     "test_deauth": ("test_deauth", [{"sent": 3, "failed": 0, "acked": 3}]),
     "test_calibrate": ("test_deauth", [{"sent": 6, "failed": 0, "acked": 6, "heard": 2}]),
+    "test_pmf": ("test_deauth", [{"sent": 1, "failed": 0, "acked": 1, "sa_query": 1,
+                                  "channel": 149, "ap": "08:33:ed:86:62:27"}]),
     "ble_read": ("ble_read", [{"addr": "01:02:03:04:05:06", "random": True, "ok": True, "found": True,
                                "name": "Govee", "model": "H619D"}]),
     "scan_probe": ("ap", [
@@ -367,6 +369,10 @@ def test_attack_rules():
     assert h2.update_attacks([{**kick, "frames": 19}], [], mine, {"Home"}) == [], "below the threshold"
     assert h2.update_attacks([{**kick, "protected": 10}], [], mine, {"Home"}) == [], "half protected: 802.11w, the AP itself"
     assert h2.update_attacks([{**kick, "bssid": "02:00:00:00:00:01"}], [], mine, {"Home"}) == [], "not our AP"
+    # test_pmf spoofs one of our own APs as the source: our deliberate frames
+    # must never be reported as an attacker, even at flood-level counts.
+    assert h2.update_attacks([{**kick, "source": "08:33:ed:86:62:28"}], [], mine,
+                             {"Home"}) == [], "our own AP as spoofed source is not an attack"
     karma = {"bssid": "02:66:66:66:66:66", "ssids": ["a", "b", "c", "d"], "names_total": 4, "beacons": 5,
              "probe_responses": 5, "band": "2.4GHz", "rssi": -60}
     assert h2.update_attacks([], [karma], mine, {"Home"}) == [], "as many beacons as probe responses"
@@ -572,6 +578,17 @@ def test_test_calibrate(use):
     assert "cannot receive its own" in result["note"]
 
 
+def test_test_pmf(use):
+    fake = use()
+    result = call(server.test_pmf, "76:2a:6c:9b:f2:90", 3)
+    req = fake.requests[-1]
+    assert req == {"v": 1, "id": req["id"], "cmd": "test_pmf", "addr": "76:2a:6c:9b:f2:90",
+                   "frames": 3}, "only addr and frames may leave the host"
+    assert result["result"][0]["sa_query"] == 1
+    assert "802.11w protection is active" in result["note"]
+    assert "76:2a:6c:9b:f2:90" in result["note"]
+
+
 def test_ble_read_tool(use):
     fake = use()
     result = call(server.ble_read, "01:02:03:04:05:06", True)
@@ -587,6 +604,9 @@ def test_080_tools_need_new_firmware(use, monkeypatch):
     monkeypatch.delitem(RESULTS, "scan_probe")
     monkeypatch.delitem(RESULTS, "ble_read")
     monkeypatch.delitem(RESULTS, "test_calibrate")
+    monkeypatch.delitem(RESULTS, "test_pmf")
+    with pytest.raises(ToolError, match="0.9.0"):
+        call(server.test_pmf, "76:2a:6c:9b:f2:90")
     with pytest.raises(ToolError, match="0.8.1"):
         call(server.test_calibrate)
     with pytest.raises(ToolError, match="0.8.0"):

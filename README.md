@@ -19,6 +19,7 @@ Hermes ──MCP──► server.py ──USB────────► C5 (Sen
 | `analyze_channels` | Packets per second and strongest source on each channel in a fixed list, to help pick a router channel |
 | (screen) | With Sentinel 0.5+, each scan also updates the C5's screen: counts and the 8 newest alerts from the last 24 hours. Results say `screen: updated`, `no screen` or why not |
 | `scan_zigbee` | Zigbee and Thread networks, plus new ones (Sentinel firmware only) |
+| `test_pmf` | Client-targeted 802.11w/PMF check on one of your compiled-in own devices (AP-source spoofed by the firmware allowlist; brief interruption, manual only). Sentinel 0.9.0+ |
 | `test_calibrate` | Inject known deauth frames at your own AP and count what the C5's own receiver hears, to check the attack detector end to end (Sentinel 0.8.1+) |
 | `learn_hidden` | Learn hidden network names from phones' probe requests, without transmitting (Sentinel 0.7.0+) |
 | `test_deauth` | Send 1-10 directed deauth frames to one of your own access points, as a transmit self-test with ACK proof. No client is addressed, so nothing disconnects. Firmware decides the target (Sentinel 0.7.0+) |
