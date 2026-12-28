@@ -363,21 +363,24 @@ async def test_pmf(
     compiled into the firmware's allowlist; this call can never pick an arbitrary
     target, and an address not in that list is refused before anything is sent.
     The result reports sent/failed/acked (the CLIENT's link-layer acknowledgements),
-    sa_query (the AP's protected-management replies), channel and ap. A device
-    that ignores the frame or answers with an SA Query is 802.11w-protected;
-    a reconnect means it is not. EXPECT A BRIEF WI-FI INTERRUPTION for that one
-    device - run this only while you can watch it reconnect. Manual only, never
-    scheduled. Needs Sentinel firmware 0.9.0+ and the driver override, and (from
-    0.10.0) it is behind the C5's own kick switch, because it disconnects a real
-    device: if the switch is off the firmware refuses with `kick_disabled`."""
+    sa_query (the AP's protected-management replies), channel and ap. An observed
+    SA Query is evidence of PMF protection. No observed SA Query is inconclusive:
+    the response may not have arrived or been captured. Do not infer PMF status from
+    ACKs or silence; observe the device only to confirm whether it was disrupted.
+    EXPECT A BRIEF WI-FI INTERRUPTION for that one device - run this only while you
+    can watch it reconnect. Manual only, never scheduled. Needs Sentinel firmware
+    0.9.0+ and the driver override, and (from 0.10.0) it is behind the C5's own kick
+    switch, because it disconnects a real device: if the switch is off the firmware
+    refuses with `kick_disabled`."""
     async with radio() as c5:
         result = await c5.pmf_test(address, frames)
     r = result[0] if result else {}
     sa = r.get("sa_query", 0)
-    verdict = ("SA Query frames from your AP were seen: 802.11w protection is active "
-               "(watch whether the device still reconnects)") if sa else (
-              "No 802.11w SA Query seen: watch the device - if it reconnects, "
-              "it is not PMF-protected; if it ignores the frame, it is protected")
+    verdict = ("SA Query frames from your AP were seen: evidence of 802.11w protection; "
+               "watch only to confirm whether the device was disrupted") if sa else (
+              "No SA Query was observed; PMF status is inconclusive. The response may "
+              "not have arrived or been captured. ACKs or silence do not establish PMF status; "
+              "watch only to confirm whether the device was disrupted.")
     return {"warning": UNTRUSTED, "result": result, "note":
             f"Targeted only {address} via the firmware's allowlist; {frames} frame(s) "
             f"on channel {r.get('channel')} via AP {r.get('ap')}. {verdict}. "

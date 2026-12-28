@@ -605,7 +605,7 @@ def test_test_pmf(use):
     assert req == {"v": 1, "id": req["id"], "cmd": "test_pmf", "addr": "76:2a:6c:9b:f2:90",
                    "frames": 3}, "only addr and frames may leave the host"
     assert result["result"][0]["sa_query"] == 1
-    assert "802.11w protection is active" in result["note"]
+    assert "evidence of 802.11w protection" in result["note"]
     assert "76:2a:6c:9b:f2:90" in result["note"]
 
 
@@ -673,6 +673,14 @@ def test_status_reports_the_kick_switch(use):
     old = {k: v for k, v in STATUS.items() if k != "kick"}
     use(status=old)
     assert call(server.c5_status)["kick"] is None
+def test_test_pmf_without_sa_query_is_inconclusive(use, monkeypatch):
+    monkeypatch.setitem(RESULTS, "test_pmf", ("test_deauth", [{"sent": 1, "failed": 0, "acked": 1,
+                                                               "sa_query": 0, "channel": 149,
+                                                               "ap": "08:33:ed:86:62:27"}]))
+    use()
+    result = call(server.test_pmf, "76:2a:6c:9b:f2:90", 1)
+    assert "inconclusive" in result["note"].lower()
+    assert "not PMF-protected" not in result["note"]
 
 
 def test_ble_read_tool(use):
