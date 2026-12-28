@@ -64,17 +64,27 @@ class History:
         return {"first_scan": False, "new": new, "security_changed": changed, "alerts": alerts}
 
     def update_bluetooth(self, devices):
-        """Compare by name: phones and wearables change address all the time."""
+        """Compare by name, retaining the strongest current address for display.
+
+        Phones and wearables may rotate addresses; the stored address is the most
+        recently observed one, not a stable identity.
+        """
         seen, now = self.data["bluetooth"], int(time.time())
         first = not seen
-        new = {}
+        latest = {}
         for dev in devices:
-            name = dev["name"]
-            if name and name not in seen:
-                new.setdefault(name, dev)
-        for name in {d["name"] for d in devices if d["name"]}:
+            name = dev.get("name")
+            if not name:
+                continue
+            old = latest.get(name)
+            if old is None or dev.get("rssi", -999) > old.get("rssi", -999):
+                latest[name] = dev
+        new = {name: dev for name, dev in latest.items() if name not in seen}
+        for name, dev in latest.items():
+            old = seen.get(name, {})
             seen[name] = {
-                "first_seen": seen.get(name, {}).get("first_seen", now),
+                "address": dev.get("mac") or old.get("address", ""),
+                "first_seen": old.get("first_seen", now),
                 "last_seen": now,
             }
         self._save()

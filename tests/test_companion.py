@@ -171,6 +171,14 @@ def test_bluetooth_changes(tmp_path):
     assert [x["name"] for x in got["new_named"]] == ["Lamp"]
 
 
+def test_bluetooth_history_keeps_latest_address(tmp_path):
+    h = History(tmp_path / "h.json")
+    d = lambda mac: {"name": "Speaker", "mac": mac, "rssi": -50, "type": "BLE"}
+    h.update_bluetooth([d(A)])
+    h.update_bluetooth([d(B)])
+    assert h.data["bluetooth"]["Speaker"]["address"] == B
+
+
 def test_lock_blocks_second_scan(tmp_path):
     async def go():
         async with biscuit.exclusive(tmp_path / "l"):
