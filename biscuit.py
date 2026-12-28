@@ -333,6 +333,9 @@ class Biscuit:
     async def calibrate(self, frames):
         raise BiscuitError("Calibration needs Sentinel firmware on the C5.")
 
+    async def pmf_test(self, address, frames):
+        raise BiscuitError("The 802.11w test needs Sentinel firmware on the C5.")
+
     async def attacks(self, seconds, known, channels=()):
         raise BiscuitError("Attack detection needs Sentinel firmware 0.6.1 or later on the C5.")
 

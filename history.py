@@ -176,6 +176,10 @@ class History:
             alerts.append(text)
 
         for k in kicks:
+            # test_pmf spoofs one of our own APs as the source; never let our own
+            # deliberate 1-10 frame test masquerade as an attacker.
+            if k["source"] in own_bssids:
+                continue
             if (k["bssid"] in own_bssids and k["frames"] >= KICK_FLOOD
                     and k["protected"] * 2 < k["frames"]):
                 name = k["ssid"] or k["bssid"]

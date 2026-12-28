@@ -332,6 +332,37 @@ async def ble_read(
 
 
 @mcp.tool()
+async def test_pmf(
+    address: Annotated[str, Field(pattern=r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$",
+                                  description="One of your own devices' Wi-Fi MAC")],
+    frames: Annotated[int, Field(ge=1, le=10, description="Frames to inject")] = 1,
+) -> dict:
+    """Defensive 802.11w/PMF check on ONE OF YOUR OWN devices: send 1-10 deauth
+    frames to that device, appearing to come from its OWN access point (the only
+    firmware path that spoofs a source). The device and its AP/channel are
+    compiled into the firmware's allowlist; this call can never pick an arbitrary
+    target, and an address not in that list is refused before anything is sent.
+    The result reports sent/failed/acked (the CLIENT's link-layer acknowledgements),
+    sa_query (the AP's protected-management replies), channel and ap. A device
+    that ignores the frame or answers with an SA Query is 802.11w-protected;
+    a reconnect means it is not. EXPECT A BRIEF WI-FI INTERRUPTION for that one
+    device - run this only while you can watch it reconnect. Manual only, never
+    scheduled. Needs Sentinel firmware 0.9.0+ and the driver override."""
+    async with radio() as c5:
+        result = await c5.pmf_test(address, frames)
+    r = result[0] if result else {}
+    sa = r.get("sa_query", 0)
+    verdict = ("SA Query frames from your AP were seen: 802.11w protection is active "
+               "(watch whether the device still reconnects)") if sa else (
+              "No 802.11w SA Query seen: watch the device - if it reconnects, "
+              "it is not PMF-protected; if it ignores the frame, it is protected")
+    return {"warning": UNTRUSTED, "result": result, "note":
+            f"Targeted only {address} via the firmware's allowlist; {frames} frame(s) "
+            f"on channel {r.get('channel')} via AP {r.get('ap')}. {verdict}. "
+            "This brief disruption was deliberate; check scan_attacks for unrelated attacks."}
+
+
+@mcp.tool()
 async def test_calibrate(
     frames: Annotated[int, Field(ge=1, le=10, description="Frames to inject")] = 3,
 ) -> dict:

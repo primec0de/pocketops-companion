@@ -257,6 +257,16 @@ class Sentinel:
             raise
         return found
 
+    async def pmf_test(self, address, frames):
+        """Client-targeted 802.11w test: the firmware allowlist decides everything."""
+        try:
+            found, _ = await self._run("test_pmf", 30, addr=address, frames=frames)
+        except SentinelError as err:
+            if "unknown_cmd" in str(err):
+                raise SentinelError("The 802.11w test needs Sentinel firmware 0.9.0 or later on the C5.") from None
+            raise
+        return found
+
     async def calibrate(self, frames):
         """Inject known deauth frames at our own AP, then count what our own
         receiver heard. The firmware allowlist decides the target."""
