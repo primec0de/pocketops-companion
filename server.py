@@ -382,11 +382,14 @@ async def test_deauth(
     frames: Annotated[int, Field(ge=1, le=10, description="Number of test frames to send")] = 3,
 ) -> dict:
     """Defensive check: send a few directed deauthentication frames to one of YOUR OWN
-    access points to see whether the network protects its clients (802.11w / PMF).
-    The firmware picks the target from its own compiled-in allowlist; this call can
-    never choose a network, an address or a broadcast destination. Expect a short
-    interruption for one device on your network. Only run this when you intend to
-    test your own equipment. Needs Sentinel firmware 0.7.0+ and the driver override."""
+    access points to prove the transmit path works. The frame is addressed to the AP
+    itself (receiver and BSSID both your AP, source the C5's own address), so NO
+    client is targeted and nothing gets disconnected; `acked` counts the AP's
+    link-layer acknowledgements, proving the frames went over the air. The firmware
+    picks the target from its own compiled-in allowlist; this call can never choose
+    a network, an address or a broadcast destination. This does NOT test 802.11w /
+    PMF protection of clients - that needs a client-targeted frame, which this
+    command never sends. Needs Sentinel firmware 0.7.0+ and the driver override."""
     async with radio() as c5:
         result = await c5.deauth_test(frames)
     return {"warning": UNTRUSTED, "result": result,
