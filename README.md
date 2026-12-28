@@ -31,8 +31,8 @@ With Biscuit, the C5 only needs USB power; data travels over Bluetooth. Close th
 phone app, because only one device can connect at a time.
 
 ```bash
-git clone https://github.com/primec0de/pocketops-companion.git ~/pocketops-companion
-cd ~/pocketops-companion
+git clone https://github.com/primec0de/sentinel-companion.git ~/sentinel-companion
+cd ~/sentinel-companion
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
@@ -42,15 +42,15 @@ Use full paths, and your own C5's address and network names:
 
 ```yaml
 mcp_servers:
-  pocketops:
-    command: "/home/YOU/pocketops-companion/.venv/bin/python"
-    args: ["/home/YOU/pocketops-companion/server.py"]
+  sentinel-companion:
+    command: "/home/YOU/sentinel-companion/.venv/bin/python"
+    args: ["/home/YOU/sentinel-companion/server.py"]
     env:
       BISCUIT_ADDRESS: "AA:BB:CC:DD:EE:FF"
       WATCH_SSIDS: "My Network,My Network-5G"
 ```
 
-Then run `hermes mcp test pocketops` and start a new session.
+Then run `hermes mcp test sentinel-companion` and start a new session.
 
 | Setting | Meaning |
 | --- | --- |
@@ -61,7 +61,7 @@ Then run `hermes mcp test pocketops` and start a new session.
 | `DEVICE_NAMES` | Optional JSON file of your own names by IP address |
 | `KNOWN_DEVICES` | Optional JSON file of your own devices by address, `{"aa:bb:cc:dd:ee:ff": "Living room TV"}`. They are named in scans and never reported as new, even with no router lease |
 | `TRACKER_MIN_RSSI` | Optional. Weakest signal, in dBm, for a tag to count as lingering (default -60). Lower it to catch tags further away, at the cost of neighbours' tags |
-| `COMPANION_STATE` | History folder. Default `~/.local/state/pocketops-companion` |
+| `COMPANION_STATE` | History folder. Default `~/.local/state/sentinel-companion` |
 
 Find the address with `bluetoothctl --timeout 12 scan le`.
 
@@ -78,7 +78,7 @@ Find the address with `bluetoothctl --timeout 12 scan le`.
 not wait for a chat session:
 
 ```
-*/10 * * * * /path/to/.venv/bin/python /path/to/watch.py --env ~/.config/pocketops/watch.env
+*/10 * * * * /path/to/.venv/bin/python /path/to/watch.py --env ~/.config/sentinel/watch.env
 ```
 
 Every run: `scan_wifi`, `scan_bluetooth`, `scan_stations`; `scan_zigbee` at most hourly.
