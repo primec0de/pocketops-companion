@@ -1,4 +1,4 @@
-# PocketOps companion
+# Sentinel companion
 
 A small [MCP](https://modelcontextprotocol.io) server that lets an AI agent such as
 [Hermes](https://github.com/NousResearch/hermes-agent) run **passive** Wi-Fi and Bluetooth
