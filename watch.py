@@ -7,6 +7,7 @@ KEY=VALUE lines, plus these, all optional:
 
   WATCH_NAMES           Ask Bluetooth devices for their names (transmits). Default 1
   WATCH_ZIGBEE_MINUTES  Run scan_zigbee at most this often. Default 60, 0 = never
+  WATCH_RADIO_HEALTH_MINUTES  Passive per-channel health sample cadence. Default 60, 0 = never
   WATCH_ATTACKS         Run scan_attacks every time (deauth floods, karma APs). Default 1
   TELEGRAM_ENV_FILE     File with a TELEGRAM_BOT_TOKEN=... line
   TELEGRAM_CHAT_ID      Where Telegram alerts go
@@ -29,6 +30,8 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from history import History
 
 NAME = "Sentinel"  # the C5 firmware; shown as the title of every alert
 DOWN_AFTER_RUNS = 3  # say the C5 is down after this many failed runs in a row
@@ -117,7 +120,7 @@ def write_status(path, report):
     os.replace(tmp, path)
 
 
-async def scans(server, zigbee_due, names, attacks=True):
+async def scans(server, zigbee_due, names, attacks=True, radio_due=False, store=None):
     """Runs the scans. Returns (failed scans with the reason, how many ran)."""
     jobs = [("scan_wifi", lambda: server.scan_wifi(seconds=12, limit=5)),
             ("scan_bluetooth", lambda: server.scan_bluetooth(seconds=12, limit=5, names=names)),
@@ -126,10 +129,17 @@ async def scans(server, zigbee_due, names, attacks=True):
         jobs.append(("scan_attacks", lambda: server.scan_attacks(seconds=20, limit=5)))
     if zigbee_due:
         jobs.append(("scan_zigbee", lambda: server.scan_zigbee(seconds=16, limit=5)))
+    if radio_due:
+        jobs.append(("analyze_channels", lambda: server.analyze_channels("both", 2)))
     errors = {}
     for name, job in jobs:
         try:
-            await job()
+            result = await job()
+            if name == "analyze_channels" and store is not None:
+                # Scan methods write their own History instances. Reload before
+                # adding this sample so this save cannot erase earlier scan data.
+                store = History(store.path)
+                store.update_radio_health(result.get("channels", []))
         except Exception as err:
             errors[name] = str(err)[:200]
     return errors, len(jobs)
@@ -140,6 +150,18 @@ def zigbee_due(store, minutes):
         return False
     last = store.data["counts"].get("zigbee", {}).get("last_seen", 0)
     return time.time() - last >= minutes * 60 - 60  # a minute early: cron runs drift
+
+
+def radio_health_due(store, minutes):
+    if minutes <= 0:
+        return False
+    samples = store.data.get("radio_health", {})
+    if not isinstance(samples, dict):
+        return True
+    last = max((row.get("last_seen", 0) for row in samples.values()
+                if isinstance(row, dict) and isinstance(row.get("last_seen"), (int, float))
+                and not isinstance(row.get("last_seen"), bool)), default=0)
+    return time.time() - last >= minutes * 60 - 60
 
 
 def send_alerts(store, state):
@@ -177,7 +199,6 @@ def health(state, errors, total):
 
 async def run():
     import server  # after load_env: it reads its settings at import
-    from history import History
 
     server.STATE.mkdir(parents=True, exist_ok=True)
     with open(server.STATE / "watch.lock", "w") as lock:
@@ -187,10 +208,15 @@ async def run():
             print("previous run still going; skipped")
             return 0
         names = os.environ.get("WATCH_NAMES", "1") not in ("0", "false", "no")
-        due = zigbee_due(History(server.STATE / "history.json"),
-                         int(os.environ.get("WATCH_ZIGBEE_MINUTES", "60")))
+        store = History(server.STATE / "history.json")
+        due = zigbee_due(store, int(os.environ.get("WATCH_ZIGBEE_MINUTES", "60")))
+        radio_due = radio_health_due(store, int(os.environ.get("WATCH_RADIO_HEALTH_MINUTES", "60")))
         attacks = os.environ.get("WATCH_ATTACKS", "1") not in ("0", "false", "no")
-        errors, total = await scans(server, due, names, attacks)
+        errors, total = await scans(server, due, names, attacks, radio_due, store)
+        try:
+            c5 = await server.c5_status()
+        except Exception as err:
+            c5 = {"reachable": False, "detail": str(err)[:200]}
         store = History(server.STATE / "history.json")
         state = State(server.STATE / "watch.json")
         sent = send_alerts(store, state)
@@ -201,6 +227,7 @@ async def run():
                 "updated": int(time.time()),
                 "ok": not errors,
                 "errors": errors,
+                "c5": c5,
                 "counts": store.summary(),
                 "neighbours": store.neighbour_summary(),
                 "alerts": store.recent_alerts(),

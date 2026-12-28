@@ -82,12 +82,12 @@ not wait for a chat session:
 */10 * * * * /path/to/.venv/bin/python /path/to/watch.py --env ~/.config/sentinel/watch.env
 ```
 
-Every run: `scan_wifi`, `scan_bluetooth`, `scan_stations`; `scan_zigbee` at most hourly.
+Every run: `scan_wifi`, `scan_bluetooth`, `scan_stations`; `scan_zigbee` and passive radio-health history run at most hourly by default. Set `WATCH_RADIO_HEALTH_MINUTES=0` to disable channel sampling; a positive value changes its cadence. Radio-health history records packets per second and the strongest observed source per channel; it does not identify clients or measure internet connectivity. C5 firmware/IDF version, reset reason, uptime, free heap and capabilities are included in `STATUS_FILE` when the status command answers.
 Alerts go to Telegram and/or any command you set, each once, and to the C5's screen.
 After 3 failed runs in a row it says the C5 is not answering, and says when it is back.
 It shares the scan lock with the tools, and skips a run if the last one is still going.
 Settings are in the docstring of `watch.py`. With `STATUS_FILE` it writes a JSON
-summary (counts, recent alerts, errors) that a dashboard can read.
+summary (counts, recent alerts, errors and C5 diagnostics) that a dashboard can read.
 
 ## Safety
 

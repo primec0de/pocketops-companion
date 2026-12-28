@@ -6,6 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import biscuit
+import history
 from history import History
 
 A, B = "aa:bb:cc:00:11:22", "aa:bb:cc:00:11:23"
@@ -179,7 +180,82 @@ def test_bluetooth_history_keeps_latest_address(tmp_path):
     assert h.data["bluetooth"]["Speaker"]["address"] == B
 
 
-def test_lock_blocks_second_scan(tmp_path):
+def test_bluetooth_history_tracks_each_observed_address(tmp_path):
+    path = tmp_path / "h.json"
+    h = History(path)
+    h.update_bluetooth([
+        {"name": "Phone", "mac": A, "rssi": -61, "randomized": True},
+        {"name": "Phone", "mac": B, "rssi": -48, "randomized": True},
+        {"name": "", "mac": "aa:bb:cc:00:11:24", "rssi": -72, "randomized": False},
+    ])
+    h.update_bluetooth([{"name": "Phone", "mac": A, "rssi": -54, "randomized": True}])
+    entries = h.data["bluetooth_addresses"]
+    assert set(entries) == {A, B, "aa:bb:cc:00:11:24"}
+    assert entries[A]["name"] == "Phone" and entries[A]["sightings"] == 2
+    assert entries[A]["rssi"] == -54 and entries[A]["best_rssi"] == -54
+    assert entries[B]["name"] == "Phone" and entries[B]["randomized"] is True
+    assert entries["aa:bb:cc:00:11:24"]["name"] == ""
+    assert set(History(path).data["bluetooth_addresses"]) == set(entries)
+
+
+def test_radio_health_history_is_bounded_and_per_channel(tmp_path):
+    h = History(tmp_path / "h.json")
+    h.update_radio_health([
+        {"band": "2.4GHz", "channel": 1, "packets_per_second": 12.5,
+         "strongest_rssi": -42, "strongest_source": "Nearby"},
+    ])
+    entries = list(h.data["radio_health"].values())
+    assert len(entries) == 1
+    assert entries[0]["channel"] == 1 and entries[0]["packets_per_second"] == 12.5
+    assert entries[0]["strongest_source"] == "Nearby" and entries[0]["last_seen"]
+
+
+def test_radio_health_discards_invalid_values(tmp_path):
+    h = History(tmp_path / "h.json")
+    h.update_radio_health([
+        {"band": "6GHz", "channel": 37, "packets_per_second": 2},
+        {"band": "2.4GHz", "channel": 0, "packets_per_second": 2},
+        {"band": "5GHz", "channel": True, "packets_per_second": 2},
+        {"band": "5GHz", "channel": 36, "packets_per_second": -1},
+        {"band": "5GHz", "channel": 36, "packets_per_second": float("inf")},
+        {"band": "5GHz", "channel": 36, "packets_per_second": 2,
+         "strongest_rssi": float("nan")},
+    ])
+    entries = list(h.data["radio_health"].values())
+    assert len(entries) == 1
+    assert entries[0]["channel"] == 36 and entries[0]["packets_per_second"] == 2
+    assert entries[0]["strongest_rssi"] is None
+
+
+def test_bluetooth_duplicate_address_with_missing_rssi(tmp_path):
+    h = History(tmp_path / "h.json")
+    address = "aa:bb:cc:00:11:24"
+    h.update_bluetooth([
+        {"name": "", "mac": address, "rssi": None},
+        {"name": "Tag", "mac": address, "rssi": -48},
+        {"name": "Tag", "mac": address, "rssi": float("nan")},
+    ])
+    row = h.data["bluetooth_addresses"][address]
+    assert row["name"] == "Tag" and row["rssi"] == -48 and row["best_rssi"] == -48
+
+
+def test_history_address_and_radio_sections_obey_entry_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "MAX_ENTRIES", 2)
+    h = history.History(tmp_path / "h.json")
+    h.update_bluetooth([
+        {"name": "One", "mac": "aa:bb:cc:00:00:01", "rssi": -40},
+        {"name": "Two", "mac": "aa:bb:cc:00:00:02", "rssi": -41},
+        {"name": "Three", "mac": "aa:bb:cc:00:00:03", "rssi": -42},
+    ])
+    assert len(h.data["bluetooth_addresses"]) == 2
+    ticks = iter([100, 101, 102])
+    monkeypatch.setattr(history.time, "time", lambda: next(ticks))
+    for channel in (1, 6, 11):
+        h.update_radio_health([{"band": "2.4GHz", "channel": channel, "packets_per_second": 1.0}])
+    assert len(h.data["radio_health"]) == 2
+
+
+def test_exclusive_lock_is_not_reentrant_and_releases(tmp_path):
     async def go():
         async with biscuit.exclusive(tmp_path / "l"):
             with pytest.raises(biscuit.BiscuitError):

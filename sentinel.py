@@ -162,9 +162,28 @@ class Sentinel:
         return await asyncio.to_thread(show, self.port, summary, alerts)
 
     async def status(self):
+        """Return the complete small diagnostic status reported by the C5."""
         _, data = await asyncio.to_thread(talk, self.port)
-        return {"name": clean(data["fw"]), "version": clean(data["version"]),
-                "uptime_seconds": data["uptime_ms"] // 1000}
+        uptime_ms = data.get("uptime_ms")
+        if not isinstance(uptime_ms, int) or isinstance(uptime_ms, bool) or uptime_ms < 0:
+            uptime_ms = None
+        reset = data.get("reset")
+        if not isinstance(reset, int) or isinstance(reset, bool) or reset < 0:
+            reset = None
+        free_heap = data.get("free_heap")
+        if not isinstance(free_heap, int) or isinstance(free_heap, bool) or free_heap < 0:
+            free_heap = None
+        return {
+            "name": clean(data.get("fw", "")),
+            "version": clean(data.get("version", "")),
+            "idf": clean(data.get("idf", "")),
+            "reset": reset,
+            "uptime_seconds": uptime_ms // 1000 if uptime_ms is not None else None,
+            "uptime_ms": uptime_ms,
+            "free_heap": free_heap,
+            "caps": [clean(c, 40) for c in data.get("caps", []) if isinstance(c, str)]
+                    if isinstance(data.get("caps"), list) else [],
+        }
 
     async def wifi(self, seconds):
         found, dropped = await self._run("scan_wifi", seconds + 15, seconds=seconds)
