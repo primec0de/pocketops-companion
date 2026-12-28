@@ -332,6 +332,32 @@ async def ble_read(
 
 
 @mcp.tool()
+async def test_calibrate(
+    frames: Annotated[int, Field(ge=1, le=10, description="Frames to inject")] = 3,
+) -> dict:
+    """Closed-loop calibration of the attack detector: inject 1-10 known deauth
+    frames at ONE OF YOUR OWN access points (firmware allowlist; the same harmless
+    shape as test_deauth - addressed to the AP itself, from the C5's own address,
+    no client is targeted, nothing gets disconnected), then have the C5's own
+    receiver listen for 1.5 s with the same parser scan_attacks uses and report
+    `heard`. Because one radio cannot receive while transmitting, `heard` is often
+    lower than `sent`: a second receiver (or scan_attacks on another Sentinel) is
+    the authoritative test of the detector. Use after changing detection rules.
+    Needs Sentinel firmware 0.8.1+."""
+    async with radio() as c5:
+        result = await c5.calibrate(frames)
+    r = result[0] if result else {}
+    heard, sent = r.get("heard"), r.get("sent", 0)
+    if heard is not None and heard < sent:
+        note = (f"{heard} of {sent} heard by the C5's own receiver after injecting. "
+                "A radio cannot receive its own transmissions, so low counts are expected; "
+                "check `acked` for over-the-air proof and a second receiver for the detector.")
+    else:
+        note = "Injected frames were counted by the C5's own receiver after sending."
+    return {"warning": UNTRUSTED, "result": result, "note": note}
+
+
+@mcp.tool()
 async def learn_hidden(
     seconds: Annotated[int, Field(ge=10, le=60, description="How long to listen")] = 20,
     limit: Limit = 25,
