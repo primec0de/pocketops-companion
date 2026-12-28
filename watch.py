@@ -1,6 +1,6 @@
 """Background scans for cron: the same scans as the tools, then new alerts go out.
 
-    */10 * * * * /path/to/.venv/bin/python /path/to/watch.py --env ~/.config/pocketops/watch.env
+    */10 * * * * /path/to/.venv/bin/python /path/to/watch.py --env ~/.config/sentinel/watch.env
 
 The env file holds the MCP server's settings (SENTINEL_PORT, WATCH_SSIDS, ...) as
 KEY=VALUE lines, plus these, all optional:

@@ -25,7 +25,7 @@ PORT = os.environ.get("SENTINEL_PORT", "").strip()
 C5 = Sentinel(PORT) if PORT else biscuit.Biscuit(os.environ.get("BISCUIT_ADDRESS", "").strip())
 WATCHED = {s.strip() for s in os.environ.get("WATCH_SSIDS", "").split(",") if s.strip()}
 STATE = Path(
-    os.environ.get("COMPANION_STATE", "~/.local/state/pocketops-companion")
+    os.environ.get("COMPANION_STATE", "~/.local/state/sentinel-companion")
 ).expanduser()
 
 UNTRUSTED = (
@@ -34,7 +34,7 @@ UNTRUSTED = (
 )
 
 mcp = MCPServer(
-    "pocketops-companion",
+    "sentinel-companion",
     instructions="Wi-Fi and Bluetooth scans from the user's ESP32-C5 dongle. " + UNTRUSTED,
 )
 
