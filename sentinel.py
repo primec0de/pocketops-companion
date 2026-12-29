@@ -173,6 +173,11 @@ class Sentinel:
         free_heap = data.get("free_heap")
         if not isinstance(free_heap, int) or isinstance(free_heap, bool) or free_heap < 0:
             free_heap = None
+        # The C5's own kick switch. Absent on firmware before 0.10.0, and absent
+        # is NOT the same as off: None means "this firmware cannot say".
+        kick = data.get("kick")
+        if not isinstance(kick, bool):
+            kick = None
         return {
             "name": clean(data.get("fw", "")),
             "version": clean(data.get("version", "")),
@@ -181,6 +186,7 @@ class Sentinel:
             "uptime_seconds": uptime_ms // 1000 if uptime_ms is not None else None,
             "uptime_ms": uptime_ms,
             "free_heap": free_heap,
+            "kick": kick,
             "caps": [clean(c, 40) for c in data.get("caps", []) if isinstance(c, str)]
                     if isinstance(data.get("caps"), list) else [],
         }
@@ -281,8 +287,34 @@ class Sentinel:
         try:
             found, _ = await self._run("test_pmf", 30, addr=address, frames=frames)
         except SentinelError as err:
-            if "unknown_cmd" in str(err):
+            text = str(err)
+            if "unknown_cmd" in text:
                 raise SentinelError("The 802.11w test needs Sentinel firmware 0.9.0 or later on the C5.") from None
+            if "kick_disabled" in text:
+                raise SentinelError("Kicking is switched OFF on the C5, and this test disconnects a real "
+                                    "device, so it is behind the same switch. Turn on the C5's menu item "
+                                    "\"Kick devices\" before asking again.") from None
+            raise
+        return found
+
+    async def kick_client(self, target, frames):
+        """Disconnect ONE of the approved own devices by kicking it off its own
+        access point. The firmware owns every decision that matters: whether
+        `target` is an approved device, which address and channel the frame uses,
+        and whether kicking is switched on at all. This supplies only the target
+        name/MAC and a frame count."""
+        try:
+            found, _ = await self._run("test_pmf", 30, addr=target, frames=frames)
+        except SentinelError as err:
+            text = str(err)
+            if "unknown_cmd" in text:
+                raise SentinelError("Kicking a client needs Sentinel firmware 0.10.0 or later on the C5.") from None
+            if "kick_disabled" in text:
+                raise SentinelError("Kicking is switched OFF on the C5. Turn on the device's own menu item "
+                                    "\"Kick devices\" (hold: menu, press: next, hold: toggle) and try again.") from None
+            if "target_not_approved" in text:
+                raise SentinelError(f"{clean(str(target), 40)!r} is not one of the devices approved for "
+                                    "kicking in the C5's firmware allowlist.") from None
             raise
         return found
 
