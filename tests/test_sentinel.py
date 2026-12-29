@@ -21,7 +21,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 AP = "08:33:ed:86:62:28"
 SCREEN = ["show_summary", "show_alert", "clear_alerts"]
 STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "idf": "v5.5.7", "reset": 1,
-          "uptime_ms": 61000, "free_heap": 52312,
+          "uptime_ms": 61000, "free_heap": 52312, "kick": True,
           "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN,
                    "scan_attacks", "test_deauth", "learn_hidden", "ble_read", "scan_probe",
                    "test_calibrate", "test_pmf"]}
@@ -70,12 +70,14 @@ RESULTS = {
 
 
 class FakeC5:
-    def __init__(self, dropped=0, ignore=0, screen=True):
+    def __init__(self, dropped=0, ignore=0, screen=True, errors=None, status=None):
         self.host, self.device = os.openpty()
         tty.setraw(self.device)
         self.port = os.ttyname(self.device)
         self.requests, self.dropped, self.ignore = [], dropped, ignore
         self.screen, self.shown = screen, []
+        self.errors = errors or {}  # cmd -> the err code the firmware would answer with
+        self.status = dict(status) if isinstance(status, dict) else dict(STATUS)
         threading.Thread(target=self.run, daemon=True).start()
 
     def send(self, msg):
@@ -91,9 +93,11 @@ class FakeC5:
                 os.write(self.host, b"ESP-ROM:esp32c5\r\n{broken\n")
                 continue
             head = {"v": 1, "id": req["id"]}
-            if req["cmd"] == "status":
-                caps = STATUS["caps"] if self.screen else STATUS["caps"][:5]
-                self.send({**head, "ok": True, "type": "status", "data": {**STATUS, "caps": caps}})
+            if req["cmd"] in self.errors:
+                self.send({**head, "ok": False, "err": self.errors[req["cmd"]]})
+            elif req["cmd"] == "status":
+                caps = self.status["caps"] if self.screen else self.status["caps"][:5]
+                self.send({**head, "ok": True, "type": "status", "data": {**self.status, "caps": caps}})
             elif req["cmd"] in RESULTS:
                 kind, items, *extra = RESULTS[req["cmd"]]
                 self.send({"v": 1, "id": 99999, "type": kind, "data": {"stale": True}})
@@ -603,6 +607,72 @@ def test_test_pmf(use):
     assert result["result"][0]["sa_query"] == 1
     assert "802.11w protection is active" in result["note"]
     assert "76:2a:6c:9b:f2:90" in result["note"]
+
+
+def test_kick_client(use):
+    fake = use()
+    result = call(server.kick_client, "nest-mini", 2)
+    req = fake.requests[-1]
+    assert req == {"v": 1, "id": req["id"], "cmd": "test_pmf", "addr": "nest-mini",
+                   "frames": 2}, "only the approved name and a frame count may leave the host"
+    assert result["result"][0]["channel"] == 149
+    assert "nest-mini" in result["note"] and "brief disruption was deliberate" in result["note"]
+
+
+def test_kick_client_refuses_a_name_outside_the_allowlist(use):
+    """The host may only name a compiled-in device; a bare MAC is not accepted."""
+    fake = use()
+    with pytest.raises(ToolError, match="iphone, nest-mini"):
+        call(server.kick_client, "deskjet")
+    with pytest.raises(ToolError, match="iphone, nest-mini"):
+        call(server.kick_client, "76:2a:6c:9b:f2:90")  # an approved MAC, but not a name here
+    assert fake.requests == [], "a refused name must not reach the radio"
+
+
+def test_kick_client_reports_the_switch_being_off(use):
+    """The C5's own switch is a second, independent gate: say so plainly."""
+    use(errors={"test_pmf": "kick_disabled"})
+    with pytest.raises(ToolError, match="switched OFF"):
+        call(server.kick_client, "nest-mini")
+
+
+def test_kick_client_reports_an_unapproved_target_from_firmware(use):
+    """The firmware is the final authority; a stale mirror here must not be fatal."""
+    use(errors={"test_pmf": "target_not_approved"})
+    with pytest.raises(ToolError, match="approved for kicking"):
+        call(server.kick_client, "nest-mini")
+
+
+def test_kick_client_needs_firmware_0_10(use, monkeypatch):
+    monkeypatch.delitem(RESULTS, "test_pmf")
+    use()
+    with pytest.raises(ToolError, match="0.10.0"):
+        call(server.kick_client, "nest-mini")
+
+
+def test_pmf_test_is_behind_the_same_switch(use):
+    """test_pmf disconnects a real device too, so the switch gates it as well."""
+    use(errors={"test_pmf": "kick_disabled"})
+    with pytest.raises(ToolError, match="switched OFF"):
+        call(server.test_pmf, "76:2a:6c:9b:f2:90", 1)
+
+
+def test_kick_devices_mirror(use):
+    use()
+    devices = server.kick_devices()
+    assert [d["name"] for d in devices] == ["iphone", "nest-mini"]
+    assert devices[1]["mac"] == "f0:ef:86:3d:fa:b8" and devices[1]["channel"] == 1
+    devices[0]["name"] = "tampered"
+    assert server.kick_devices()[0]["name"] == "iphone", "callers get copies, not the module's list"
+
+
+def test_status_reports_the_kick_switch(use):
+    use()
+    assert call(server.c5_status)["kick"] is True
+    # Firmware older than 0.10.0 cannot say; absent must read as unknown, not off.
+    old = {k: v for k, v in STATUS.items() if k != "kick"}
+    use(status=old)
+    assert call(server.c5_status)["kick"] is None
 
 
 def test_ble_read_tool(use):
