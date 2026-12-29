@@ -20,7 +20,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 AP = "08:33:ed:86:62:28"
 SCREEN = ["show_summary", "show_alert", "clear_alerts"]
-STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "uptime_ms": 61000,
+STATUS = {"fw": "c5-sentinel", "version": "0.3.0", "idf": "v5.5.7", "reset": 1,
+          "uptime_ms": 61000, "free_heap": 52312,
           "caps": ["scan_wifi", "scan_ble", "scan_stations", "analyze_channels", "scan_zigbee", *SCREEN,
                    "scan_attacks", "test_deauth", "learn_hidden", "ble_read", "scan_probe",
                    "test_calibrate", "test_pmf"]}
@@ -128,8 +129,23 @@ def call(tool, *args, **kwargs):
 
 def test_status(use):
     use()
-    assert call(server.c5_status) == {
-        "reachable": True, "name": "c5-sentinel", "version": "0.3.0", "uptime_seconds": 61}
+    status = call(server.c5_status)
+    assert status["reachable"] and status["name"] == "c5-sentinel"
+    assert status["version"] == "0.3.0" and status["idf"] == "v5.5.7"
+    assert status["reset"] == 1 and status["free_heap"] == 52312
+    assert status["uptime_seconds"] == 61 and "scan_wifi" in status["caps"]
+
+
+def test_status_rejects_malformed_numeric_fields(monkeypatch):
+    monkeypatch.setattr(sentinel, "talk", lambda *a, **k: ([], {
+        "fw": "c5-sentinel", "version": "0.9.0", "idf": "v5.5.7",
+        "reset": "bad", "uptime_ms": -1, "free_heap": True, "caps": ["scan_wifi", 7],
+    }))
+    status = asyncio.run(sentinel.Sentinel("unused").status())
+    assert status["reset"] is None
+    assert status["uptime_seconds"] is None and status["uptime_ms"] is None
+    assert status["free_heap"] is None
+    assert status["caps"] == ["scan_wifi"]
 
 
 def test_waits_for_startup(use):

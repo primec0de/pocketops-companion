@@ -1,7 +1,9 @@
 """Remembers what earlier scans saw, so a new scan can report what changed."""
 
 import json
+import math
 import os
+import re
 import time
 from pathlib import Path
 
@@ -17,8 +19,9 @@ MAX_ENTRIES = 5000  # someone nearby could broadcast endless fake networks
 class History:
     def __init__(self, path: Path):
         self.path = path
-        self.data = {"wifi": {}, "bluetooth": {}, "clients": {}, "neighbours": {}, "trackers": {},
-                     "zigbee": {}, "attacks": {}, "hidden": {}, "twins": {}, "alerts": {}, "counts": {}}
+        self.data = {"wifi": {}, "bluetooth": {}, "bluetooth_addresses": {}, "radio_health": {},
+                     "clients": {}, "neighbours": {}, "trackers": {}, "zigbee": {}, "attacks": {},
+                     "hidden": {}, "twins": {}, "alerts": {}, "counts": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text()))
 
@@ -64,21 +67,90 @@ class History:
         return {"first_scan": False, "new": new, "security_changed": changed, "alerts": alerts}
 
     def update_bluetooth(self, devices):
-        """Compare by name: phones and wearables change address all the time."""
+        """Compare by name, retaining the strongest current address for display.
+
+        Phones and wearables may rotate addresses; the stored address is the most
+        recently observed one, not a stable identity.
+        """
         seen, now = self.data["bluetooth"], int(time.time())
         first = not seen
-        new = {}
+        latest = {}
         for dev in devices:
-            name = dev["name"]
-            if name and name not in seen:
-                new.setdefault(name, dev)
-        for name in {d["name"] for d in devices if d["name"]}:
+            name = dev.get("name")
+            if not name:
+                continue
+            old = latest.get(name)
+            if old is None or dev.get("rssi", -999) > old.get("rssi", -999):
+                latest[name] = dev
+        new = {name: dev for name, dev in latest.items() if name not in seen}
+        for name, dev in latest.items():
+            old = seen.get(name, {})
             seen[name] = {
-                "first_seen": seen.get(name, {}).get("first_seen", now),
+                "address": dev.get("mac") or old.get("address", ""),
+                "first_seen": old.get("first_seen", now),
+                "last_seen": now,
+            }
+
+        # Address records are observations, not stable identities: randomized BLE
+        # addresses remain separate even when they advertise the same name.
+        def valid_rssi(value):
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+        address_rows = {}
+        for dev in devices:
+            address = dev.get("mac")
+            if not isinstance(address, str) or not re.fullmatch(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}", address):
+                continue
+            address = address.lower()
+            old_row = address_rows.get(address)
+            rssi = dev.get("rssi")
+            old_rssi = old_row.get("rssi") if old_row else None
+            if old_row is None or (valid_rssi(rssi) and (not valid_rssi(old_rssi) or rssi > old_rssi)):
+                address_rows[address] = dev
+        addresses = self.data["bluetooth_addresses"]
+        for address, dev in address_rows.items():
+            old = addresses.get(address, {})
+            rssi = dev.get("rssi")
+            old_best = old.get("best_rssi")
+            candidates = [v for v in (old_best, rssi)
+                          if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+            addresses[address] = {
+                "name": dev.get("name") or old.get("name", ""),
+                "randomized": bool(dev.get("randomized")),
+                "rssi": rssi if valid_rssi(rssi) else None,
+                "best_rssi": max(candidates) if candidates else None,
+                "sightings": old.get("sightings", 0) + 1,
+                "first_seen": old.get("first_seen", now),
                 "last_seen": now,
             }
         self._save()
         return {"first_scan": first, "new_named": [] if first else list(new.values())}
+
+    def update_radio_health(self, channels):
+        """Store bounded passive channel observations; no device identity is inferred."""
+        now, seen = int(time.time()), self.data["radio_health"]
+        for row in channels:
+            if not isinstance(row, dict):
+                continue
+            band, channel = row.get("band"), row.get("channel")
+            pps = row.get("packets_per_second")
+            valid_channel = ((band == "2.4GHz" and isinstance(channel, int) and not isinstance(channel, bool)
+                              and 1 <= channel <= 14)
+                             or (band == "5GHz" and isinstance(channel, int) and not isinstance(channel, bool)
+                                 and 32 <= channel <= 196))
+            if (not valid_channel or not isinstance(pps, (int, float)) or isinstance(pps, bool)
+                    or not math.isfinite(pps) or pps < 0):
+                continue
+            key = f"{now}/{band}/{channel}"
+            rssi = row.get("strongest_rssi")
+            valid_rssi = (isinstance(rssi, (int, float)) and not isinstance(rssi, bool)
+                          and math.isfinite(rssi))
+            seen[key] = {
+                "band": band, "channel": channel, "packets_per_second": pps,
+                "strongest_rssi": rssi if valid_rssi else None,
+                "strongest_source": row.get("strongest_source", ""), "last_seen": now,
+            }
+        self._save()
 
     def _touch(self, section, key, **details):
         """Record a sighting. Returns the entry as it was before, or None if new."""

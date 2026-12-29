@@ -23,6 +23,7 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(watch, "run_command", lambda title, text: None)
     monkeypatch.setenv("STATUS_FILE", str(tmp_path / "out" / "status.json"))
     monkeypatch.setenv("WATCH_ZIGBEE_MINUTES", "60")
+    monkeypatch.setenv("WATCH_RADIO_HEALTH_MINUTES", "0")
     monkeypatch.setenv("WATCH_ATTACKS", "0")  # attack alerts have their own test below
     return fake, sent, tmp_path
 
@@ -75,6 +76,40 @@ def test_retry_when_nobody_was_told(setup, monkeypatch):
     assert len(sent) == 1
 
 
+def test_radio_health_schedule_and_c5_diagnostics(setup, monkeypatch):
+    fake, sent, tmp = setup
+    monkeypatch.setenv("WATCH_RADIO_HEALTH_MINUTES", "60")
+    run()
+    commands = [r["cmd"] for r in fake.requests]
+    assert commands[-1] == "analyze_channels"
+    radio_request = fake.requests[-1]
+    assert radio_request["seconds"] == 2 and "band" not in radio_request
+    history_data = json.loads((tmp / "history.json").read_text())
+    radio = history_data["radio_health"]
+    assert any(r["channel"] == 1 and r["packets_per_second"] == 150.0 for r in radio.values())
+    # The radio sample must merge with, not overwrite, this run's other history.
+    assert history_data["wifi"]
+    assert history_data["bluetooth"]
+    assert history_data["bluetooth_addresses"]
+    assert history_data["clients"]
+    assert history_data["counts"]["wifi"]["count"] == 2
+    status = json.loads((tmp / "out" / "status.json").read_text())
+    assert status["c5"]["reachable"] and status["c5"]["free_heap"] == 52312
+    assert status["c5"]["reset"] == 1 and status["c5"]["idf"] == "v5.5.7"
+    assert status["c5"]["name"] == "c5-sentinel" and status["c5"]["version"] == "0.3.0"
+    assert status["c5"]["uptime_seconds"] == 61
+
+
+def test_radio_health_not_due_skips_channel_scan(setup, monkeypatch):
+    fake, _, tmp = setup
+    history.History(tmp / "history.json").update_radio_health([
+        {"band": "2.4GHz", "channel": 1, "packets_per_second": 8.0}
+    ])
+    monkeypatch.setenv("WATCH_RADIO_HEALTH_MINUTES", "60")
+    run()
+    assert all(r["cmd"] != "analyze_channels" for r in fake.requests)
+
+
 def test_c5_down_and_back(setup, monkeypatch):
     fake, sent, tmp = setup
     run()
@@ -85,12 +120,26 @@ def test_c5_down_and_back(setup, monkeypatch):
     (down,) = sent
     assert down.startswith("Sentinel: C5 not answering") and "not on USB" in down
     status = json.loads((tmp / "out" / "status.json").read_text())
+    assert status["c5"]["reachable"] is False and "not on USB" in status["c5"]["detail"]
     assert not status["ok"] and status["c5_down"] and "scan_wifi" in status["errors"]
 
     monkeypatch.setattr(server, "C5", sentinel.Sentinel(fake.port))
     run()
     run()
     assert sent[1:] == ["Sentinel: C5 back\nBackground scans work again."]
+
+
+def test_c5_status_exception_does_not_hide_scan_health(setup, monkeypatch):
+    fake, _, tmp = setup
+    async def fail_status():
+        raise ValueError("malformed status reply")
+    monkeypatch.setattr(server, "c5_status", fail_status)
+    run()
+    status = json.loads((tmp / "out" / "status.json").read_text())
+    assert status["ok"] is True
+    assert status["c5"]["reachable"] is False
+    assert "malformed status reply" in status["c5"]["detail"]
+    assert "c5_status" not in status["errors"]
 
 
 def test_listen_only_option(setup, monkeypatch):
