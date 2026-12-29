@@ -110,6 +110,26 @@ def own_bssids():
     return set(OWN_BSSIDS)
 
 
+# The devices compiled into the firmware's kick allowlist (KICK_OWN_DEVICES in
+# tdongle-sentinel/c5-sentinel/main/frames.h), which Mitch approved individually.
+# This is a MIRROR, for displaying a picker and for validating a name here before
+# spending a radio round-trip. The firmware is the final authority: it matches
+# names exactly against its own compiled copy and refuses anything else with
+# `target_not_approved`, so a stale mirror here can only produce a confusing
+# error, never a kick the firmware would not already have allowed.
+# `ap`/`channel` are where each device was last seen associated, and the firmware
+# fixes the channel, so a device on the other band is not kickable.
+KICK_DEVICES = [
+    {"name": "iphone", "mac": "76:2a:6c:9b:f2:90", "ap": "08:33:ed:86:62:27", "channel": 149},
+    {"name": "nest-mini", "mac": "f0:ef:86:3d:fa:b8", "ap": "08:33:ed:86:62:28", "channel": 1},
+]
+
+
+def kick_devices():
+    """The devices the firmware will accept as a kick target, for a picker."""
+    return [dict(d) for d in KICK_DEVICES]
+
+
 def own_channels():
     """Channels the user's access points were last seen on."""
     return {ap["channel"] for ap in history().data["wifi"].values()
@@ -343,21 +363,77 @@ async def test_pmf(
     compiled into the firmware's allowlist; this call can never pick an arbitrary
     target, and an address not in that list is refused before anything is sent.
     The result reports sent/failed/acked (the CLIENT's link-layer acknowledgements),
-    sa_query (the AP's protected-management replies), channel and ap. A device
-    that ignores the frame or answers with an SA Query is 802.11w-protected;
-    a reconnect means it is not. EXPECT A BRIEF WI-FI INTERRUPTION for that one
-    device - run this only while you can watch it reconnect. Manual only, never
-    scheduled. Needs Sentinel firmware 0.9.0+ and the driver override."""
+    sa_query (the AP's protected-management replies), channel and ap. An observed
+    SA Query is evidence of PMF protection. No observed SA Query is inconclusive:
+    the response may not have arrived or been captured. Do not infer PMF status from
+    ACKs or silence; observe the device only to confirm whether it was disrupted.
+    EXPECT A BRIEF WI-FI INTERRUPTION for that one device - run this only while you
+    can watch it reconnect. Manual only, never scheduled. Needs Sentinel firmware
+    0.9.0+ and the driver override, and (from 0.10.0) it is behind the C5's own kick
+    switch, because it disconnects a real device: if the switch is off the firmware
+    refuses with `kick_disabled`."""
     async with radio() as c5:
         result = await c5.pmf_test(address, frames)
     r = result[0] if result else {}
     sa = r.get("sa_query", 0)
-    verdict = ("SA Query frames from your AP were seen: 802.11w protection is active "
-               "(watch whether the device still reconnects)") if sa else (
-              "No 802.11w SA Query seen: watch the device - if it reconnects, "
-              "it is not PMF-protected; if it ignores the frame, it is protected")
+    verdict = ("SA Query frames from your AP were seen: evidence of 802.11w protection; "
+               "watch only to confirm whether the device was disrupted") if sa else (
+              "No SA Query was observed; PMF status is inconclusive. The response may "
+              "not have arrived or been captured. ACKs or silence do not establish PMF status; "
+              "watch only to confirm whether the device was disrupted.")
     return {"warning": UNTRUSTED, "result": result, "note":
             f"Targeted only {address} via the firmware's allowlist; {frames} frame(s) "
+            f"on channel {r.get('channel')} via AP {r.get('ap')}. {verdict}. "
+            "This brief disruption was deliberate; check scan_attacks for unrelated attacks."}
+
+
+@mcp.tool()
+async def kick_client(
+    device: Annotated[str, Field(min_length=1, max_length=17,
+                                 description="Name of an approved device, e.g. nest-mini")],
+    frames: Annotated[int, Field(ge=1, le=10, description="Frames to send")] = 1,
+) -> dict:
+    """Disconnect ONE OF YOUR OWN devices from Wi-Fi: send 1-10 deauth frames to it,
+    appearing to come from its OWN access point. The same firmware path as test_pmf,
+    aimed at a device by NAME instead of by MAC.
+
+    TWO independent things must both be true, and the FIRMWARE enforces both - this
+    tool only asks:
+
+      1. the device is in the firmware's compiled-in allowlist (currently
+         iphone, nest-mini). The host can never name an arbitrary MAC, and the
+         firmware refuses anything else with `target_not_approved`.
+      2. the C5's own menu switch "Kick devices" is ON. It starts OFF after every
+         restart and lives in RAM, so a kick right after a replug always fails
+         until someone turns it on at the device; the firmware answers
+         `kick_disabled` and status reports `kick`.
+
+    A device that has roamed to the other band is NOT kickable: each entry fixes
+    the channel, so the frame would go out on the wrong one.
+
+    Expect a brief Wi-Fi interruption for that one device - run it only while you
+    can watch it reconnect. A device that reconnects is not 802.11w-protected; one
+    that ignores the frame (or answers with an SA Query, reported as `sa_query`)
+    is. Manual only, never scheduled. Needs Sentinel firmware 0.10.0+."""
+    names = [str(d["name"]) for d in KICK_DEVICES]
+    if device not in names:
+        raise ToolError(f"device must be one of: {', '.join(names)}. The firmware's compiled-in "
+                        "allowlist decides what may be kicked; this tool cannot name a bare MAC.")
+    async with radio() as c5:
+        result = await c5.kick_client(device, frames)
+    r = result[0] if result else {}
+    acked = r.get("acked", 0)
+    sa = r.get("sa_query", 0)
+    if sa:
+        verdict = "its AP answered with an SA Query, so it is 802.11w-protected and the kick was ignored"
+    elif acked:
+        verdict = ("the device acknowledged the frames at the link layer - watch it now: a reconnect means "
+                   "the kick worked, ignoring it means it is protected")
+    else:
+        verdict = ("no link-layer ACK and no SA Query: the device may be out of range, asleep, or protected - "
+                   "this is inconclusive, not a result")
+    return {"warning": UNTRUSTED, "result": result, "note":
+            f"Targeted only the approved device {device!r} via the firmware's allowlist; {frames} frame(s) "
             f"on channel {r.get('channel')} via AP {r.get('ap')}. {verdict}. "
             "This brief disruption was deliberate; check scan_attacks for unrelated attacks."}
 
